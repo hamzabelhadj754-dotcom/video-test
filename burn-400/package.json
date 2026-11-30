@@ -1,0 +1,18 @@
+{
+  "name": "burn-400",
+  "version": "1.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@remotion/cli": "4.0.465",
+    "react": "19.2.3",
+    "react-dom": "19.2.3",
+    "remotion": "4.0.465"
+  },
+  "devDependencies": {
+    "@fontsource-variable/playfair-display": "5.2.6",
+    "@fontsource-variable/inter-tight": "5.2.6",
+    "@types/react": "19.2.7",
+    "typescript": "5.9.3"
+  }
+}
