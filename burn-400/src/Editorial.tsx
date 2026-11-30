@@ -50,7 +50,7 @@ const p = (f: number, a: number, b: number, e: (t: number) => number = (t) => t)
 
 // ── timeline: six pages, each slides in over the last like a magazine stack ─
 // Page lengths are set by reading time (≥1.5× the time to read each page).
-const DUR = [84, 96, 165, 165, 105, 105]; // 2.8s · 3.2s · 5.5s · 5.5s · 3.5s · 3.5s = 24s
+const DUR = [78, 90, 150, 150, 96, 96]; // 2.6s · 3.0s · 5.0s · 5.0s · 3.2s · 3.2s = 22s
 const PAGES = DUR.map((_, i) => DUR.slice(0, i).reduce((a, b) => a + b, 0));
 export const TOTAL = DUR.reduce((a, b) => a + b, 0);
 
@@ -274,12 +274,13 @@ const PAGE_B: MoveRow[] = [
   ["Burpees", "Chest down, jump up, reach high.", "FULL BODY"],
 ];
 
-const Moves: React.FC<{ t: number; f: number; rows: MoveRow[]; first: number; title: string; page: number; children?: React.ReactNode }> = ({
+const Moves: React.FC<{ t: number; f: number; rows: MoveRow[]; first: number; title: string; page: number; dur: number; children?: React.ReactNode }> = ({
   t,
   rows,
   first,
   title,
   page,
+  dur,
   children,
 }) => (
   <>
@@ -290,6 +291,32 @@ const Moves: React.FC<{ t: number; f: number; rows: MoveRow[]; first: number; ti
       <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 124, color: INK, lineHeight: 1 }}>{title}</div>
     </Mask>
     {children}
+    {/* reading guide: a soft highlight glides row to row while people read */}
+    {(() => {
+      const start = 34;
+      const step = Math.max(18, (dur - start - 10) / rows.length);
+      const pos = Math.min(rows.length - 1, Math.max(0, (t - start) / step));
+      const k = Math.floor(pos);
+      const frac = pos - k;
+      const glide = k < rows.length - 1 ? Easing.bezier(0.65, 0, 0.35, 1)(Math.min(1, Math.max(0, (frac - 0.78) / 0.22))) : 0;
+      const y = 490 + (k + glide) * 228;
+      const col = STICKERS[(first - 1 + Math.round(k + glide)) % 4];
+      const a = p(t, start - 4, start + 6, OUT);
+      return (
+        <div
+          style={{
+            position: "absolute",
+            left: 60,
+            right: 60,
+            top: y + 8,
+            height: 204,
+            borderRadius: 18,
+            background: col,
+            opacity: 0.2 * a,
+          }}
+        />
+      );
+    })()}
     {rows.map(([name, tip, tags], i) => {
       const n = first + i;
       const d = 7 + i * 5;
@@ -378,13 +405,13 @@ export const Editorial: React.FC = () => {
         return <Rules t={t} f={f} />;
       case 2:
         return (
-          <Moves t={t} f={f} rows={PAGE_A} first={1} title="legs & lungs." page={3}>
+          <Moves t={t} f={f} rows={PAGE_A} first={1} title="legs & lungs." page={3} dur={DUR[2]}>
             <Cutout src="sneakers" t={t} delay={24} x={770} y={300} w={230} rot={-9} f={f} drift={Math.max(0, t) * 0.25} />
           </Moves>
         );
       case 3:
         return (
-          <Moves t={t} f={f} rows={PAGE_B} first={5} title="full body." page={4}>
+          <Moves t={t} f={f} rows={PAGE_B} first={5} title="full body." page={4} dur={DUR[3]}>
             <Cutout src="plank" t={t} delay={26} x={812} y={262} w={290} rot={3} f={f} drift={Math.max(0, t) * 0.25} />
           </Moves>
         );
