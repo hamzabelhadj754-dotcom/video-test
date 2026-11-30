@@ -3,27 +3,54 @@
 <h1 align="center">Unknown ◈</h1>
 <p align="center"><i>no name. no face. just results.</i></p>
 
-Unknown is a personal AI agent. It runs on your Android phone inside **Termux**, and you talk to it through **Telegram**. Claude is the brain behind it.
+Unknown is a personal AI agent. It lives on your Android phone inside **Termux**, and you talk to it through **Telegram**. It learns who you are and how you talk, and it uses tools to actually get things done. You choose which AI powers it: Claude, GPT, Gemini, Grok, DeepSeek, Groq, Mistral, OpenRouter, local Ollama, or your own endpoint.
 
 ## Powers
 
-| Power | How it works |
+| | |
 |---|---|
-| 🧠 **Memory** | Saves facts about you and your projects in `~/.unknown/memory/*.md`. Every new session starts with them loaded. It can also search old conversations. |
-| 🔁 **Self-improvement** | Records **lessons** when it fixes a mistake or you correct it. Writes its own **skills** (step-by-step procedures) for tasks it will repeat. When you send `/new`, it reflects on the session and saves what matters. |
-| 📦 **Repos** | `clone_repo owner/name` downloads any git repo into its workspace. It can then read, run, and change the code. |
-| 📝 **Files → chat** | Creates `.md`, `.html` (in its own signature dark style), code, or any other file, then **sends the file to you in Telegram**. |
-| 🖥️ **Shell** | Runs commands in Termux (`pkg`, `git`, `python`, `node`, …). |
-| 🌐 **Web** | Searches the web and reads pages. |
-| 👁️ **Eyes** | Send it photos or documents. It can see images and read your files. |
+| 🧠 **Remembers you** | Keeps facts about you, your projects, **and the way you talk**: dialect (Darija, Arabic, French…), slang, emoji habits, and how long you like replies. It mirrors that style. Every few messages it quietly checks whether it learned something worth saving. |
+| 🔁 **Improves itself** | Writes down **lessons** when it fixes a mistake. Writes its own **skills** (step-by-step guides) for tasks it repeats. When you send `/new`, it reflects on the session and saves what matters. |
+| 🔌 **Any AI provider** | Supports 12 providers plus custom endpoints. Switch with `/model`, which has buttons and shows each provider's live model list. Your conversation history carries over when you switch. |
+| 📦 **Repos & code** | Clones any repo, then reads, runs, and edits the code. Runs any command in Termux. |
+| 🌐 **Internet** | Searches the web, reads pages, finds real photos (image search), and downloads any file. With yt-dlp it can also grab videos and music. |
+| 📲 **Telegram powers** | Sends photos, **albums**, videos, audio, and documents. Reacts to your messages with emojis. Sends extra messages and shows live progress during long jobs. |
+| 📝 **Makes files** | Creates `.md`, `.html` (in its own dark signature style), code, PDFs, and more, then sends them to you in the chat. |
+| 🎨 **Images** | Generates new images (needs an OpenAI key). It can see the photos you send it. |
+| 🎤 **Voice** | Transcribes your voice notes (needs a Groq or OpenAI key). |
+| ⏰ **Time** | Reminders (*"remind me in 2h"*) and recurring tasks (*"every morning at 8 send me tech news"*). |
+| 📱 **Phone** | With Termux:API installed: battery, clipboard, notifications, text-to-speech, torch, and more. |
+
+## Providers
+
+Put any of these keys in `.env`. Add as many as you like.
+
+| Provider | `.env` key | Notes |
+|---|---|---|
+| **Claude** (Anthropic) | `ANTHROPIC_API_KEY` | ⭐ Best agent. Default model `claude-opus-5-5`. Uses Claude's built-in web search, auto-summarizing of long chats, and adaptive thinking |
+| OpenAI | `OPENAI_API_KEY` | Also turns on voice transcription and image generation |
+| Google Gemini | `GEMINI_API_KEY` | Has a free tier |
+| OpenRouter | `OPENROUTER_API_KEY` | 300+ models with one key |
+| xAI Grok | `XAI_API_KEY` | |
+| DeepSeek | `DEEPSEEK_API_KEY` | Cheap |
+| Groq | `GROQ_API_KEY` | Very fast, has a free tier, transcribes voice notes |
+| Mistral | `MISTRAL_API_KEY` | |
+| Together AI | `TOGETHER_API_KEY` | |
+| Moonshot Kimi | `MOONSHOT_API_KEY` | |
+| Qwen (Alibaba) | `DASHSCOPE_API_KEY` | |
+| Ollama (local) | `OLLAMA_MODEL` | Runs models on your phone or PC, with no API key |
+| **Custom** | `CUSTOM_BASE_URL`, `CUSTOM_API_KEY`, `CUSTOM_MODEL` | Any OpenAI-compatible server: LM Studio, vLLM, LiteLLM… |
+| More custom ones | `providers.json` | Copy `providers.example.json` |
+
+Model names change often, so the defaults are only starting points. `/model` always shows each provider's **live** model list. Smaller models are worse at using tools. For the smartest agent, use Claude or another provider's top model.
 
 ## Setup (≈15 min)
 
 **1. Install Termux** from [F-Droid](https://f-droid.org/packages/com.termux/). Don't use the Play Store version, it's outdated.
 
-**2. Create your bot:** in Telegram, message **@BotFather** → `/newbot`. Pick a name (e.g. *Unknown*) and copy the token. Send `/setuserpic` and upload `assets/avatar.png` to give it its face.
+**2. Create your bot:** in Telegram, message **@BotFather** → `/newbot`, then copy the token. Send `/setuserpic` and upload `assets/avatar.png`.
 
-**3. Get a Claude API key** at <https://platform.claude.com> → API keys.
+**3. Get at least one AI key** from the table above.
 
 **4. In Termux:**
 
@@ -35,62 +62,69 @@ cd ~/unknown-agent
 bash install.sh
 ```
 
-The first install compiles some Rust packages for the Anthropic SDK. That takes 10–20 minutes once, so leave the screen on.
+The first install compiles some Rust packages for the Anthropic SDK. That takes 10–20 minutes once, so leave the screen on. It also installs `yt-dlp` and `ffmpeg`.
 
-**5. Add your keys:** run `nano .env` and set `TELEGRAM_BOT_TOKEN` and `ANTHROPIC_API_KEY`.
+**5. Add your keys:** run `nano .env`, then set `TELEGRAM_BOT_TOKEN` and your AI key(s).
 
-**6. Start it:** run `./run.sh`, then message your bot. The first time, it answers *"I don't know you"* and shows your Telegram id. Put that id in `ALLOWED_USER_IDS` in `.env`, press Ctrl+C, and run `./run.sh` again. **Only the ids in that list can control it.** This matters because Unknown can run commands on your phone.
+**6. Start it:** run `./run.sh`, then message your bot. The first time, it shows your Telegram id. Put that id in `ALLOWED_USER_IDS` in `.env`, press Ctrl+C, and run `./run.sh` again. **Only the ids in that list can control it.** This matters because it can run commands on your phone.
 
-**Optional:**
-- `termux-setup-storage` lets Unknown reach your Downloads and DCIM folders (`~/storage/shared`).
+**Optional extras:**
+- `termux-setup-storage` lets Unknown reach your Downloads and DCIM folders.
+- For phone features, install the **Termux:API** app, then run `pkg install termux-api`.
 - To keep it running in the background, open Android Settings → Apps → Termux → Battery → *Unrestricted*. `run.sh` already holds a wake lock.
-- To start it on boot, install the **Termux:Boot** app, then:
+- To start it on boot, install **Termux:Boot**, then:
   ```bash
   mkdir -p ~/.termux/boot && cp termux-boot/start-unknown ~/.termux/boot/ && chmod +x ~/.termux/boot/start-unknown
   ```
 
-## Talking to it
+## Talk to it
 
-Just write normally, in any language. Some examples:
-- *"clone facebook/react and tell me how the reconciler works"*
-- *"make me an HTML page that compares 3 phones under 3000 MAD and send it"*
-- *"write a study plan for my exams as markdown"*
-- *"remember that my laptop is a ThinkPad and I code in Python"*
+Write the way you normally write, in any language. Some examples:
+- *"sift lia 5 photos dyal Chefchaouen"* 🖼️ (search → download → album)
+- *"clone facebook/react w fhmni kifach khdam reconciler"*
+- *"make me an HTML page comparing 3 phones under 3000 MAD and send it"*
+- *"download this video: https://…"*
+- *"remind me tomorrow at 9:00 to call the bank"*
+- *"every day at 8:00 send me a short summary of AI news"*
+- 🎤 a voice note, a photo, a PDF… it handles them
 
 | Command | What it does |
 |---|---|
-| `/new` | Ends the session (Unknown reflects and saves memories, lessons, and skills first) and starts fresh |
-| `/memory` | Shows what it remembers about you |
+| `/model` | Pick the AI provider and model (with buttons). Or type `/model openai <model-id>` |
+| `/new` | Fresh session. It reflects and saves memories, style, lessons, and skills first |
+| `/memory` | Shows what it knows about you and how you talk |
 | `/skills` | Lists the skills it has written for itself |
+| `/reminders` | Lists scheduled reminders and tasks (`/reminders cancel <id>` removes one) |
 | `/files` | Lists the files it has made |
-| `/status` | Shows the model, session size, and token usage |
-| `/restart` | Restarts the agent (use this after it edits its own code) |
+| `/status` | Shows the provider, model, session size, and token usage |
+| `/restart` | Restarts the agent (after it edits its own code) |
 
 ## Where things live
 
 ```
 ~/unknown-agent/          the code (Unknown can improve it; /restart to apply)
-~/.unknown/memory/        USER.md · MEMORY.md · LESSONS.md   ← editable by hand
+~/.unknown/memory/        USER.md · STYLE.md · MEMORY.md · LESSONS.md   ← editable by hand
 ~/.unknown/skills/        <skill>/SKILL.md
-~/.unknown/sessions/      conversation state per chat (+ archive/)
-~/.unknown/logs/          daily logs (searchable)
-~/unknown-workspace/      repos/ · files/ · inbox/
+~/.unknown/sessions/      conversation per chat (+ archive/)
+~/.unknown/logs/          daily logs (searchable by Unknown)
+~/.unknown/schedule.json  reminders & scheduled tasks
+~/unknown-workspace/      repos/ · files/ · downloads/ · inbox/
 ```
 
-## Cost & tuning (`.env`)
+## Cost & tuning
 
-- `UNKNOWN_EFFORT` defaults to `high`. Use `medium` or `low` for cheaper, faster replies, or `xhigh` for hard coding work.
-- `UNKNOWN_MODEL` defaults to `claude-opus-5-5`.
-- `UNKNOWN_WEB_TOOLS=off` turns off web search and fetch.
-- `UNKNOWN_REFLECT_ON_NEW=off` skips the reflection call when you send `/new`.
-
-Long chats are summarized automatically on the server, so they don't grow forever. Prompt caching keeps repeat turns cheaper. Send `/new` when you switch topics.
+- `UNKNOWN_EFFORT` sets how hard Claude thinks: `high` is the default. Use `medium` or `low` to save money, or `xhigh` for hard coding tasks.
+- `UNKNOWN_PROVIDER` sets the default provider. You can still switch per chat with `/model`.
+- `UNKNOWN_MEMORY_NUDGE_EVERY=6` sets how often it does its quiet memory check. Use `0` to turn it off.
+- Long Claude chats are summarized automatically on the server. Other providers get the newest part of the conversation that fits (`UNKNOWN_CONTEXT_CHARS`). Send `/new` when you change topics.
 
 ## How it's built
 
-- `unknown_agent.py`: the Telegram bot (commands, photos, files, progress messages)
-- `brain.py`: the Claude agent loop and the sessions saved per chat
-- `tools.py`: tool definitions and their implementations on the phone
-- `memory.py`: memory, lessons, skills, and logs
-- `persona.py`: Unknown's identity and system prompt
-- `templates/unknown.html`: the signature look for HTML files it creates
+- `unknown_agent.py`: the Telegram bot (commands, `/model` buttons, media, voice, reminders loop)
+- `brain.py`: the agent loop, sessions per chat, and the provider chosen for each chat
+- `providers.py`: Claude through the official SDK, and every other provider through the OpenAI-compatible API
+- `tools.py`: the tools (shell, files, repos, Telegram media, reactions, schedule…)
+- `web.py`: web search, page reading, image search, downloads
+- `memory.py`: memory, style, lessons, skills, and logs
+- `scheduler.py`: reminders and recurring tasks
+- `persona.py`: Unknown's identity, voice, and system prompt

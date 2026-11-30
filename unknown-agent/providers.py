@@ -1,0 +1,434 @@
+"""AI providers Unknown can think with.
+
+- Claude (Anthropic) uses the official Anthropic SDK with its native features: adaptive thinking,
+  server-side compaction, web search/fetch, refusal fallbacks.
+- Everything else (OpenAI, Gemini, OpenRouter, Groq, DeepSeek, Mistral, xAI, Together, Moonshot,
+  Qwen, Ollama, your own endpoint…) goes through the OpenAI-compatible Chat Completions protocol,
+  which they all speak.
+
+Conversations are stored in one canonical format (Anthropic-style content blocks), so you can switch
+provider mid-conversation with /model and Unknown keeps the whole history.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import os
+import re
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import httpx
+
+import config
+
+log = logging.getLogger("unknown.providers")
+
+
+# ── registry ─────────────────────────────────────────────────────────────────
+# model defaults are only starting points — /model shows each provider's live model list.
+
+PRESETS: dict[str, dict] = {
+    "anthropic":  dict(label="Claude · Anthropic", kind="anthropic", key_env="ANTHROPIC_API_KEY",
+                       model="claude-opus-5-5"),
+    "openai":     dict(label="OpenAI", base_url="https://api.openai.com/v1", key_env="OPENAI_API_KEY",
+                       model="gpt-6.2-astra"),
+    "gemini":     dict(label="Google Gemini", base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+                       key_env="GEMINI_API_KEY", model="gemini-3.8-flash"),
+    "openrouter": dict(label="OpenRouter (300+ models)", base_url="https://openrouter.ai/api/v1",
+                       key_env="OPENROUTER_API_KEY", model="openrouter/auto"),
+    "xai":        dict(label="xAI Grok", base_url="https://api.x.ai/v1", key_env="XAI_API_KEY", model="grok-latest"),
+    "deepseek":   dict(label="DeepSeek", base_url="https://api.deepseek.com/v1", key_env="DEEPSEEK_API_KEY",
+                       model="deepseek-chat"),
+    "groq":       dict(label="Groq (fast)", base_url="https://api.groq.com/openai/v1", key_env="GROQ_API_KEY",
+                       model="openai/gpt-oss-120b"),
+    "mistral":    dict(label="Mistral", base_url="https://api.mistral.ai/v1", key_env="MISTRAL_API_KEY",
+                       model="mistral-large-latest"),
+    "together":   dict(label="Together AI", base_url="https://api.together.xyz/v1", key_env="TOGETHER_API_KEY",
+                       model="meta-llama/Llama-3.3-70B-Instruct-Turbo"),
+    "moonshot":   dict(label="Moonshot Kimi", base_url="https://api.moonshot.ai/v1", key_env="MOONSHOT_API_KEY",
+                       model="kimi-latest"),
+    "qwen":       dict(label="Qwen · Alibaba", base_url="https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                       key_env="DASHSCOPE_API_KEY", model="qwen-max"),
+    "ollama":     dict(label="Ollama (local)", base_url="http://localhost:11434/v1", key_env="", keyless=True,
+                       model="llama3.2", enable_env="OLLAMA_MODEL"),
+    "custom":     dict(label="Custom endpoint", base_url_env="CUSTOM_BASE_URL", key_env="CUSTOM_API_KEY",
+                       keyless=True, model="", enable_env="CUSTOM_BASE_URL"),
+}
+
+
+@dataclass
+class ProviderConfig:
+    name: str
+    label: str
+    kind: str              # "anthropic" | "openai"
+    model: str
+    api_key: str = ""
+    base_url: str = ""
+    headers: dict = field(default_factory=dict)
+
+
+def load_providers() -> dict[str, ProviderConfig]:
+    """Every provider that has a key (or is explicitly enabled). Extra ones can come from providers.json."""
+    found: dict[str, ProviderConfig] = {}
+    for name, p in PRESETS.items():
+        key = os.environ.get(p["key_env"], "").strip() if p.get("key_env") else ""
+        enable = os.environ.get(p.get("enable_env", ""), "").strip() if p.get("enable_env") else ""
+        if not key and not (p.get("keyless") and enable):
+            continue
+        up = name.upper()
+        model = os.environ.get(f"{up}_MODEL") or (os.environ.get("UNKNOWN_MODEL") if name == "anthropic" else "") \
+            or p["model"]
+        base = os.environ.get(p["base_url_env"], "") if p.get("base_url_env") else os.environ.get(f"{up}_BASE_URL", "")
+        found[name] = ProviderConfig(name, p["label"], p.get("kind", "openai"), model.strip(), key,
+                                     (base or p.get("base_url", "")).rstrip("/"))
+    if "openrouter" in found:
+        found["openrouter"].headers.update({"X-Title": "Unknown agent"})
+
+    extra = config.BASE_DIR / "providers.json"
+    if extra.exists():
+        try:
+            for item in json.loads(extra.read_text(encoding="utf-8")):
+                key = item.get("api_key") or os.environ.get(item.get("api_key_env", ""), "")
+                found[item["name"]] = ProviderConfig(item["name"], item.get("label", item["name"]),
+                                                     item.get("kind", "openai"), item["model"], key,
+                                                     item.get("base_url", "").rstrip("/"), item.get("headers", {}))
+        except Exception as e:
+            log.error("providers.json ignored: %s", e)
+    return found
+
+
+def default_provider(providers: dict[str, ProviderConfig]) -> str | None:
+    wanted = os.environ.get("UNKNOWN_PROVIDER", "").strip()
+    if wanted in providers:
+        return wanted
+    return next(iter(providers), None)
+
+
+# ── common result type ──────────────────────────────────────────────────────
+
+@dataclass
+class Reply:
+    content: list[dict]          # canonical (Anthropic-style) blocks to store in history
+    stop: str                    # end_turn | tool_use | max_tokens | refusal | pause_turn
+    notes: list[str]             # short progress notes for the Telegram status line
+    usage: dict
+
+
+class ProviderError(Exception):
+    def __init__(self, message: str, rollback: bool = False):
+        super().__init__(message)
+        self.rollback = rollback   # the request itself was bad → undo this turn so history stays clean
+
+
+class HistoryMismatch(Exception):
+    """Claude can't verify earlier reasoning blocks against the history → strip them and retry."""
+
+
+# ── Claude ───────────────────────────────────────────────────────────────────
+
+# Feature support by model family (see the Claude docs; older models get a plainer request).
+_FALLBACK_MODELS = {"claude-opus-5-5", "claude-fable-5-2", "claude-fable-5-1", "claude-opus-5", "claude-sonnet-5-5"}
+_UPDATES_MODELS = {"claude-opus-5-5", "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-sonnet-5-5"}
+_LEGACY_MARKERS = ("claude-3", "haiku-4-5", "sonnet-4-5", "opus-4-5", "opus-4-1", "opus-4-0", "sonnet-4-0",
+                   "sonnet-4-2", "opus-4-2")
+
+
+class AnthropicProvider:
+    def __init__(self, cfg: ProviderConfig):
+        import anthropic  # imported lazily so other providers work even if it isn't installed
+        self.anthropic = anthropic
+        self.cfg = cfg
+        self.client = anthropic.AsyncAnthropic(api_key=cfg.api_key or None, max_retries=3,
+                                               **({"base_url": cfg.base_url} if cfg.base_url else {}))
+
+    def _legacy(self, model: str) -> bool:
+        return any(m in model for m in _LEGACY_MARKERS)
+
+    def server_tools(self, model: str) -> list[dict]:
+        if self._legacy(model):
+            return [{"type": "web_search_20250305", "name": "web_search", "max_uses": 5},
+                    {"type": "web_fetch_20250910", "name": "web_fetch", "max_uses": 5}]
+        return [{"type": "web_search_20260209", "name": "web_search", "max_uses": 5},
+                {"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": 5}]
+
+    async def complete(self, model: str, system: str, messages: list[dict], tools: list[dict]) -> Reply:
+        a = self.anthropic
+        legacy = self._legacy(model)
+        betas, params = [], {}
+        if not legacy:
+            betas.append("compact-2026-01-12")  # long chats get summarized server-side
+            params["context_management"] = {"edits": [{"type": "compact_20260112"}]}
+            params["output_config"] = {"effort": config.EFFORT}
+            params["thinking"] = {"type": "adaptive"}
+        if model in _UPDATES_MODELS:
+            betas.append("thinking-display-updates-2026-08-18")  # progress notes between tool calls
+            params["thinking"] = {"type": "adaptive", "display": "updates"}
+        if model in _FALLBACK_MODELS:
+            betas.append("server-side-fallback-2026-07-01")  # declined request → rerun on a fallback model
+            params["fallbacks"] = "default"
+        if betas:
+            params["betas"] = betas
+        try:
+            async with self.client.beta.messages.stream(
+                model=model, max_tokens=64000 if not legacy else 16000,
+                system=[{"type": "text", "text": system}], messages=messages, tools=tools,
+                cache_control={"type": "ephemeral"}, **params,
+            ) as stream:
+                resp = await stream.get_final_message()
+        except a.BadRequestError as e:
+            if "signature" in str(e):
+                raise HistoryMismatch(str(e)) from e
+            raise ProviderError(f"Claude rejected the request: {e.message}", rollback=True) from e
+        except (a.AuthenticationError, a.PermissionDeniedError, a.NotFoundError) as e:
+            raise ProviderError(f"Claude: {e.message} (check ANTHROPIC_API_KEY / the model name)", rollback=True) from e
+        except a.APIError as e:
+            raise ProviderError(f"Claude API error: {e}") from e
+
+        content = [b.to_dict() for b in resp.content]
+        texts = [b.text for b in resp.content if b.type == "text" and b.text.strip()]
+        notes = [b.thinking for b in resp.content if b.type == "thinking" and b.thinking.strip()]
+        has_tools = any(b.type == "tool_use" for b in resp.content)
+        return Reply(content, resp.stop_reason or "end_turn", notes + (texts if has_tools else []),
+                     resp.usage.to_dict() if resp.usage else {})
+
+    async def list_models(self) -> list[str]:
+        ids = []
+        async for m in self.client.models.list(limit=100):
+            ids.append(m.id)
+        return ids
+
+
+# ── OpenAI-compatible (everyone else) ───────────────────────────────────────
+
+_SKIP_MODEL_WORDS = ("embed", "tts", "whisper", "dall-e", "moderation", "realtime", "transcribe", "audio",
+                     "image", "rerank", "guard", "search-preview", "babbage", "davinci", "computer-use")
+
+
+def _safe_id(raw: str | None, used: set[str]) -> str:
+    tid = re.sub(r"[^a-zA-Z0-9_-]", "_", raw or "") or f"toolu_{uuid.uuid4().hex[:20]}"
+    while tid in used:
+        tid += "_"
+    used.add(tid)
+    return tid
+
+
+def to_openai_messages(system: str, messages: list[dict], max_chars: int) -> list[dict]:
+    """Canonical (Anthropic-style) history → OpenAI chat messages, trimmed to fit."""
+    out: list[dict] = []
+    # images older than the last 3 user messages become a placeholder (they're heavy)
+    user_idx = [i for i, m in enumerate(messages) if m["role"] == "user"]
+    keep_images_from = user_idx[-3] if len(user_idx) >= 3 else 0
+
+    for i, m in enumerate(messages):
+        content = m["content"]
+        if isinstance(content, str):
+            out.append({"role": m["role"], "content": content})
+            continue
+        if m["role"] == "assistant":
+            texts, calls = [], []
+            for b in content:
+                t = b.get("type")
+                if t == "text" and b.get("text"):
+                    texts.append(b["text"])
+                elif t == "compaction" and b.get("content"):
+                    texts.append(f"[summary of the earlier conversation]\n{b['content']}")
+                elif t == "tool_use":
+                    calls.append({"id": b["id"], "type": "function",
+                                  "function": {"name": b["name"], "arguments": json.dumps(b.get("input", {}),
+                                                                                          ensure_ascii=False)}})
+            if texts or calls:
+                msg = {"role": "assistant", "content": "\n\n".join(texts) or None}
+                if calls:
+                    msg["tool_calls"] = calls
+                out.append(msg)
+            continue
+        # user turn: tool results first, then text/images
+        parts = []
+        for b in content:
+            t = b.get("type")
+            if t == "tool_result":
+                c = b.get("content", "")
+                if isinstance(c, list):
+                    c = "\n".join(x.get("text", "") for x in c if isinstance(x, dict))
+                out.append({"role": "tool", "tool_call_id": b["tool_use_id"], "content": str(c) or "(empty)"})
+            elif t == "text":
+                parts.append({"type": "text", "text": b["text"]})
+            elif t == "image":
+                src = b.get("source", {})
+                if i >= keep_images_from and src.get("type") == "base64":
+                    parts.append({"type": "image_url",
+                                  "image_url": {"url": f"data:{src['media_type']};base64,{src['data']}"}})
+                else:
+                    parts.append({"type": "text", "text": "[an image was shared here]"})
+        if parts:
+            if all(p["type"] == "text" for p in parts):
+                out.append({"role": "user", "content": "\n".join(p["text"] for p in parts)})
+            else:
+                out.append({"role": "user", "content": parts})
+
+    # trim from the front: keep the newest messages, start on a plain user message
+    def size(msg):
+        return len(json.dumps(msg, ensure_ascii=False))
+    total = sum(size(x) for x in out)
+    start = 0
+    while total > max_chars and start < len(out) - 1:
+        total -= size(out[start])
+        start += 1
+    while start < len(out) - 1 and (out[start]["role"] != "user"):
+        start += 1
+    trimmed = out[start:]
+    if start:
+        note = "[older messages were trimmed to fit the context window — use search_history if you need them]"
+        if trimmed and trimmed[0]["role"] == "user" and isinstance(trimmed[0]["content"], str):
+            trimmed[0] = {"role": "user", "content": f"{note}\n\n{trimmed[0]['content']}"}
+        else:
+            trimmed.insert(0, {"role": "user", "content": note})
+    return [{"role": "system", "content": system}] + trimmed
+
+
+def to_openai_tools(tools: list[dict]) -> list[dict]:
+    out = []
+    for t in tools:
+        if "input_schema" not in t:
+            continue  # Claude server tools have no OpenAI equivalent
+        schema = {k: v for k, v in t["input_schema"].items() if k != "additionalProperties"}
+        out.append({"type": "function", "function": {"name": t["name"], "description": t.get("description", ""),
+                                                     "parameters": schema}})
+    return out
+
+
+class OpenAICompatProvider:
+    def __init__(self, cfg: ProviderConfig, transport: httpx.AsyncBaseTransport | None = None):
+        self.cfg = cfg
+        headers = {"Content-Type": "application/json", **cfg.headers}
+        if cfg.api_key:
+            headers["Authorization"] = f"Bearer {cfg.api_key}"
+        self.http = httpx.AsyncClient(base_url=cfg.base_url, headers=headers, timeout=httpx.Timeout(600, connect=20),
+                                      transport=transport)
+
+    async def _post(self, path: str, payload: dict) -> dict:
+        for attempt in range(4):
+            try:
+                r = await self.http.post(path, json=payload)
+            except httpx.HTTPError as e:
+                if attempt == 3:
+                    raise ProviderError(f"{self.cfg.label}: network error {type(e).__name__}: {e}") from e
+                await asyncio.sleep(2 ** attempt)
+                continue
+            if r.status_code in (408, 429) or r.status_code >= 500:
+                if attempt == 3:
+                    raise ProviderError(f"{self.cfg.label} is busy ({r.status_code}): {r.text[:300]}")
+                await asyncio.sleep(float(r.headers.get("retry-after", 2 ** (attempt + 1))))
+                continue
+            if r.status_code >= 400:
+                raise ProviderError(f"{self.cfg.label} error {r.status_code}: {r.text[:500]}", rollback=True)
+            return r.json()
+        raise ProviderError(f"{self.cfg.label}: request failed")
+
+    async def complete(self, model: str, system: str, messages: list[dict], tools: list[dict]) -> Reply:
+        payload = {"model": model, "messages": to_openai_messages(system, messages, config.CONTEXT_CHARS)}
+        oa_tools = to_openai_tools(tools)
+        if oa_tools:
+            payload["tools"] = oa_tools
+        data = await self._post("/chat/completions", payload)
+        if not data.get("choices"):
+            raise ProviderError(f"{self.cfg.label} returned no answer: {str(data)[:300]}")
+        choice = data["choices"][0]
+        msg = choice.get("message") or {}
+        text = msg.get("content") or ""
+        if isinstance(text, list):
+            text = "".join(p.get("text", "") for p in text if isinstance(p, dict))
+        reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""
+
+        content, used = [], set()
+        if text.strip():
+            content.append({"type": "text", "text": text})
+        for call in msg.get("tool_calls") or []:
+            fn = call.get("function", {})
+            raw = fn.get("arguments") or "{}"
+            try:
+                args = json.loads(raw) if isinstance(raw, str) else raw
+            except json.JSONDecodeError:
+                args = {"__invalid_json__": raw[:500]}
+            content.append({"type": "tool_use", "id": _safe_id(call.get("id"), used), "name": fn.get("name", "?"),
+                            "input": args if isinstance(args, dict) else {"__invalid_json__": str(args)[:500]}})
+
+        finish = choice.get("finish_reason")
+        if any(b["type"] == "tool_use" for b in content):
+            stop = "tool_use"
+        elif finish == "length":
+            stop = "max_tokens"
+        elif finish == "content_filter":
+            stop = "refusal"
+        else:
+            stop = "end_turn"
+        u = data.get("usage") or {}
+        notes = ([reasoning[-300:]] if reasoning and stop == "tool_use" else []) + \
+                ([text] if text.strip() and stop == "tool_use" else [])
+        return Reply(content or [{"type": "text", "text": "…"}], stop, notes,
+                     {"input_tokens": u.get("prompt_tokens"), "output_tokens": u.get("completion_tokens")})
+
+    async def list_models(self) -> list[str]:
+        r = await self.http.get("/models")
+        r.raise_for_status()
+        data = r.json()
+        items = data.get("data", data) if isinstance(data, dict) else data
+        ids = [(m.get("id") or m.get("name", "")).removeprefix("models/") for m in items if isinstance(m, dict)]
+        return [i for i in ids if i and not any(w in i.lower() for w in _SKIP_MODEL_WORDS)]
+
+
+def make(cfg: ProviderConfig):
+    return AnthropicProvider(cfg) if cfg.kind == "anthropic" else OpenAICompatProvider(cfg)
+
+
+# ── extras: voice transcription + image generation ──────────────────────────
+
+async def transcribe(audio: Path) -> str | None:
+    """Speech → text with Groq or OpenAI Whisper, if either key is set."""
+    options = [("GROQ_API_KEY", "https://api.groq.com/openai/v1", os.environ.get("GROQ_STT_MODEL", "whisper-large-v3-turbo")),
+               ("OPENAI_API_KEY", "https://api.openai.com/v1", os.environ.get("OPENAI_STT_MODEL", "whisper-1"))]
+    for env, base, model in options:
+        key = os.environ.get(env, "").strip()
+        if not key:
+            continue
+        try:
+            async with httpx.AsyncClient(timeout=120) as http:
+                r = await http.post(f"{base}/audio/transcriptions", headers={"Authorization": f"Bearer {key}"},
+                                    data={"model": model},
+                                    files={"file": (audio.name if audio.suffix else "voice.ogg", audio.read_bytes())})
+            if r.status_code < 400:
+                return r.json().get("text", "").strip()
+            log.warning("transcription via %s failed: %s %s", env, r.status_code, r.text[:200])
+        except httpx.HTTPError as e:
+            log.warning("transcription via %s failed: %s", env, e)
+    return None
+
+
+def can_generate_images() -> bool:
+    return bool(os.environ.get("OPENAI_API_KEY", "").strip())
+
+
+async def generate_image(prompt: str, size: str = "1024x1024") -> Path:
+    key = os.environ.get("OPENAI_API_KEY", "").strip()
+    model = os.environ.get("IMAGE_MODEL", "gpt-image-1")
+    async with httpx.AsyncClient(timeout=300) as http:
+        r = await http.post("https://api.openai.com/v1/images/generations",
+                            headers={"Authorization": f"Bearer {key}"},
+                            json={"model": model, "prompt": prompt, "size": size, "n": 1})
+        if r.status_code >= 400:
+            raise RuntimeError(f"image generation failed ({r.status_code}): {r.text[:300]} "
+                               f"— set IMAGE_MODEL in .env if the model name changed")
+        item = r.json()["data"][0]
+        if item.get("b64_json"):
+            data = base64.b64decode(item["b64_json"])
+        else:
+            data = (await http.get(item["url"])).content
+    folder = config.WORKSPACE / "files" / "images"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{re.sub(r'[^a-z0-9]+', '-', prompt.lower())[:40].strip('-') or 'image'}-{uuid.uuid4().hex[:6]}.png"
+    path.write_bytes(data)
+    return path

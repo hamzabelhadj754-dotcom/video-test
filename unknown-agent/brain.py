@@ -1,12 +1,13 @@
-"""Unknown's brain: the Claude agent loop + per-chat sessions saved to disk.
+"""Unknown's brain: the agent loop, per-chat sessions, and which AI provider each chat uses.
 
 Design notes
-- Each chat has one session file (~/.unknown/sessions/<chat_id>.json) holding the frozen system
-  prompt and the full message history. History is append-only (never edited), which keeps the
-  prompt cache warm and the model's earlier reasoning valid. Server-side compaction summarizes
-  old turns automatically when the conversation gets long.
-- /new ends a session (after an optional reflection pass where Unknown saves memories,
-  lessons and skills) and starts a fresh one with an updated system prompt.
+- Each chat has one session file (~/.unknown/sessions/<chat_id>.json) with the frozen system prompt and
+  the full message history in one canonical format, so you can switch provider mid-chat (/model).
+- History is append-only (never edited). For Claude that keeps the prompt cache warm and its earlier
+  reasoning valid; server-side compaction summarizes long chats. Other providers get the newest part
+  of the history that fits their context window.
+- Every few turns Unknown gets a quiet "memory check" so it keeps learning about you as you talk.
+- /new ends a session (after a reflection pass that saves memories, style, lessons and skills).
 """
 from __future__ import annotations
 
@@ -18,32 +19,33 @@ import time
 from collections import defaultdict
 from typing import Awaitable, Callable
 
-import anthropic
-
 import config
 import memory
 import persona
+import providers
 import tools
 
 log = logging.getLogger("unknown.brain")
 
-BETAS = [
-    "compact-2026-01-12",                  # server-side compaction for long chats
-    "server-side-fallback-2026-07-01",     # retry on a fallback model if a request is declined
-    "thinking-display-updates-2026-08-18", # short progress notes between tool calls
-]
-TOOLS_HASH = hashlib.sha256(json.dumps(tools.all_tools(), sort_keys=True).encode()).hexdigest()[:16]
-
 ProgressFn = Callable[[list[str], list[str]], Awaitable[None]]
+SETTINGS = config.DATA_DIR / "settings.json"
+
+MEMORY_NUDGE = ("(🧠 quiet memory check — not from the user, don't mention it: if you've learned something "
+                "lasting about them, their projects, or how they talk and like replies, save it with `memory` "
+                "now. Otherwise ignore this.)")
+
+
+def _hash(obj) -> str:
+    return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()[:16]
 
 
 class Session:
     def __init__(self, chat_id: int, system: str, messages: list | None = None,
-                 tools_hash: str = TOOLS_HASH, created: float | None = None):
+                 tools_hash: str = "", created: float | None = None):
         self.chat_id = chat_id
         self.system = system
         self.messages: list[dict] = messages or []
-        self.tools_hash = tools_hash
+        self.tools_hash = tools_hash      # tool set Claude last saw (its reasoning is bound to it)
         self.created = created or time.time()
 
     @property
@@ -55,8 +57,8 @@ class Session:
         path = config.SESSIONS_DIR / f"{chat_id}.json"
         if path.exists():
             try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                return cls(chat_id, data["system"], data["messages"], data.get("tools_hash", ""), data.get("created"))
+                d = json.loads(path.read_text(encoding="utf-8"))
+                return cls(chat_id, d["system"], d["messages"], d.get("tools_hash", ""), d.get("created"))
             except (json.JSONDecodeError, KeyError) as e:
                 log.warning("corrupt session %s (%s); starting fresh", path, e)
                 path.rename(path.with_suffix(".corrupt.json"))
@@ -69,10 +71,13 @@ class Session:
                                    "created": self.created}, ensure_ascii=False), encoding="utf-8")
         tmp.replace(self.path)
 
+    def user_turns(self) -> int:
+        return sum(1 for m in self.messages if m["role"] == "user" and not (
+            isinstance(m["content"], list) and m["content"] and m["content"][0].get("type") == "tool_result"))
+
 
 def strip_thinking(messages: list[dict]) -> None:
-    """One-time recovery when the history can no longer carry earlier reasoning (e.g. the tool set
-    changed after an update). Text and tool calls stay; only thinking blocks go."""
+    """One-time recovery when the history can no longer carry Claude's earlier reasoning."""
     for msg in messages:
         if msg["role"] == "assistant" and isinstance(msg["content"], list):
             kept = [b for b in msg["content"] if b.get("type") not in ("thinking", "redacted_thinking")]
@@ -81,21 +86,47 @@ def strip_thinking(messages: list[dict]) -> None:
 
 class Brain:
     def __init__(self) -> None:
-        self.client = anthropic.AsyncAnthropic(max_retries=3)
+        self.configs = providers.load_providers()
+        self.default = providers.default_provider(self.configs)
+        self._clients: dict[str, object] = {}
         self.sessions: dict[int, Session] = {}
         self.locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.last_usage: dict[int, dict] = {}
+        try:
+            self.settings: dict = json.loads(SETTINGS.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            self.settings = {}
+
+    # ── provider selection ──────────────────────────────────────────────────
+    def client(self, name: str):
+        if name not in self._clients:
+            self._clients[name] = providers.make(self.configs[name])
+        return self._clients[name]
+
+    def current(self, chat_id: int) -> tuple[str, str]:
+        """(provider name, model) for this chat."""
+        s = self.settings.get(str(chat_id), {})
+        name = s.get("provider") if s.get("provider") in self.configs else self.default
+        if name is None:
+            raise providers.ProviderError("No AI provider configured — add an API key to .env (see .env.example).")
+        model = s.get("model") if s.get("provider") == name and s.get("model") else self.configs[name].model
+        if not model:
+            raise providers.ProviderError(f"No model set for {name} — use /model {name} <model-id>.")
+        return name, model
+
+    def set_model(self, chat_id: int, name: str, model: str | None = None) -> str:
+        if name not in self.configs:
+            raise KeyError(name)
+        self.settings[str(chat_id)] = {"provider": name, "model": model or self.configs[name].model}
+        SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+        SETTINGS.write_text(json.dumps(self.settings, indent=1), encoding="utf-8")
+        return self.settings[str(chat_id)]["model"]
 
     # ── sessions ────────────────────────────────────────────────────────────
     def session(self, chat_id: int) -> Session:
-        s = self.sessions.get(chat_id)
-        if s is None:
-            s = self.sessions[chat_id] = Session.load_or_new(chat_id)
-            if s.tools_hash != TOOLS_HASH:  # code was updated with a different tool set
-                strip_thinking(s.messages)
-                s.tools_hash = TOOLS_HASH
-                s.save()
-        return s
+        if chat_id not in self.sessions:
+            self.sessions[chat_id] = Session.load_or_new(chat_id)
+        return self.sessions[chat_id]
 
     def reset(self, chat_id: int) -> None:
         s = self.session(chat_id)
@@ -108,27 +139,28 @@ class Brain:
         self.sessions[chat_id].save()
 
     # ── one model call ─────────────────────────────────────────────────────
-    async def _call(self, s: Session):
-        async with self.client.beta.messages.stream(
-            model=config.MODEL,
-            max_tokens=64000,
-            system=[{"type": "text", "text": s.system}],
-            messages=s.messages,
-            tools=tools.all_tools(),
-            thinking={"type": "adaptive", "display": "updates"},
-            output_config={"effort": config.EFFORT},
-            context_management={"edits": [{"type": "compact_20260112"}]},
-            cache_control={"type": "ephemeral"},
-            fallbacks="default",
-            betas=BETAS,
-        ) as stream:
-            return await stream.get_final_message()
+    async def _call(self, s: Session, name: str, model: str) -> providers.Reply:
+        client = self.client(name)
+        if isinstance(client, providers.AnthropicProvider):
+            tool_defs = tools.tool_list(client.server_tools(model))
+            h = _hash(tool_defs)
+            if s.tools_hash and s.tools_hash != h:  # tool set changed since Claude's last turn
+                strip_thinking(s.messages)
+            s.tools_hash = h
+        else:
+            tool_defs = tools.tool_list(None)
+        return await client.complete(model, s.system, s.messages, tool_defs)
 
     # ── the agent loop ─────────────────────────────────────────────────────
     async def run_turn(self, chat_id: int, user_content, ctx: tools.ToolContext,
                        on_progress: ProgressFn | None = None, log_text: str | None = None) -> str:
         s = self.session(chat_id)
+        name, model = self.current(chat_id)
         checkpoint = len(s.messages)
+
+        if config.MEMORY_NUDGE_EVERY and log_text and (s.user_turns() + 1) % config.MEMORY_NUDGE_EVERY == 0:
+            blocks = [{"type": "text", "text": user_content}] if isinstance(user_content, str) else list(user_content)
+            user_content = blocks + [{"type": "text", "text": MEMORY_NUDGE}]
         s.messages.append({"role": "user", "content": user_content})
         if log_text:
             memory.log("user", log_text)
@@ -137,73 +169,71 @@ class Brain:
 
         for _ in range(config.MAX_TOOL_ROUNDS):
             try:
-                resp = await self._call(s)
-            except anthropic.BadRequestError as e:
-                if not stripped and "signature" in str(e):
-                    strip_thinking(s.messages)  # history no longer matches its reasoning; drop it once
-                    stripped = True
-                    continue
-                del s.messages[checkpoint:]  # a bad request would fail forever; undo this turn
-                s.save()
-                raise
-            except anthropic.APIError:
-                s.save()  # keep progress (history ends on a user turn, so it stays valid)
+                reply = await self._call(s, name, model)
+            except providers.HistoryMismatch:
+                if stripped:
+                    del s.messages[checkpoint:]
+                    s.save()
+                    raise providers.ProviderError("Claude couldn't verify this conversation — try /new.")
+                strip_thinking(s.messages)
+                stripped = True
+                continue
+            except providers.ProviderError as e:
+                if e.rollback:
+                    del s.messages[checkpoint:]  # a bad request would fail forever; undo this turn
+                s.save()                          # otherwise keep progress (history ends on a user turn)
                 raise
 
-            self.last_usage[chat_id] = resp.usage.to_dict() if resp.usage else {}
+            self.last_usage[chat_id] = reply.usage
 
-            if resp.stop_reason == "refusal":
+            if reply.stop == "refusal":
                 del s.messages[checkpoint:]
                 s.save()
-                return "◈ That one I won't do."
+                return "🙅 That one I won't do."
 
-            s.messages.append({"role": "assistant", "content": [b.to_dict() for b in resp.content]})
-            texts = [b.text for b in resp.content if b.type == "text" and b.text.strip()]
-            tool_uses = [b for b in resp.content if b.type == "tool_use"]
+            s.messages.append({"role": "assistant", "content": reply.content})
+            texts = [b["text"] for b in reply.content if b.get("type") == "text" and b.get("text", "").strip()]
+            tool_uses = [b for b in reply.content if b.get("type") == "tool_use"]
 
             if not tool_uses:
-                if resp.stop_reason == "pause_turn":  # a long server-side web step; let it continue
+                if reply.stop == "pause_turn":  # a long server-side web step; let it continue
                     continue
                 final = "\n\n".join(texts)
-                if resp.stop_reason == "max_tokens":
-                    final += "\n\n◈ (cut off — say “continue”)"
+                if reply.stop == "max_tokens":
+                    final += "\n\n✂️ (cut off — say “continue”)"
                 break
 
             if on_progress:
-                notes = [b.thinking for b in resp.content if b.type == "thinking" and b.thinking.strip()] + texts
                 try:
-                    await on_progress(notes, [tools.describe_call(t.name, t.input) for t in tool_uses])
+                    await on_progress(reply.notes, [tools.describe_call(t["name"], t.get("input")) for t in tool_uses])
                 except Exception:
                     log.debug("progress update failed", exc_info=True)
 
             results = []
             for t in tool_uses:
-                if resp.stop_reason == "max_tokens":  # this call was cut off mid-input; don't run it
+                if reply.stop == "max_tokens":  # this call was cut off mid-input; don't run it
                     out, err = ("Your output hit the length limit and this call was cut off. Retry in smaller "
                                 "pieces (e.g. write a big file with several write_file calls using mode=append)."), True
                 else:
-                    out, err = await tools.execute(t.name, t.input, ctx)
-                log.info("tool %s → %s", tools.describe_call(t.name, t.input), out[:120].replace("\n", " "))
-                result = {"type": "tool_result", "tool_use_id": t.id, "content": out}
+                    out, err = await tools.execute(t["name"], t.get("input") or {}, ctx)
+                log.info("tool %s → %s", tools.describe_call(t["name"], t.get("input")), out[:120].replace("\n", " "))
+                result = {"type": "tool_result", "tool_use_id": t["id"], "content": out}
                 if err:
                     result["is_error"] = True
                 results.append(result)
             s.messages.append({"role": "user", "content": results})
             s.save()
         else:
-            final = "◈ I hit my step limit for this task. Say “continue” and I'll keep going."
+            final = "⏳ I hit my step limit for this task. Say “continue” and I'll keep going."
 
         s.save()
-        final = final.strip() or "◈ done."
+        final = final.strip() or "✅"
         memory.log("unknown", final)
         return final
 
     async def reflect(self, chat_id: int, ctx: tools.ToolContext) -> str | None:
-        """Self-improvement pass before a session ends: save memories, lessons, skills."""
-        s = self.session(chat_id)
-        real_turns = sum(1 for m in s.messages if m["role"] == "user" and not (
-            isinstance(m["content"], list) and m["content"] and m["content"][0].get("type") == "tool_result"))
-        if real_turns < 2:
+        """Self-improvement pass before a session ends: save memories, style, lessons, skills."""
+        if self.session(chat_id).user_turns() < 2:
             return None
         ctx.allow_send = False
         return await self.run_turn(chat_id, persona.REFLECT_PROMPT, ctx)

@@ -3,7 +3,8 @@
 Everything is plain markdown under ~/.unknown so you can read or edit it yourself.
 
   memory/MEMORY.md   facts about the world, projects, environment
-  memory/USER.md     facts about you (name, preferences, style)
+  memory/USER.md     facts about you (name, preferences, life)
+  memory/STYLE.md    how you talk and how you like replies (language, slang, emojis, length)
   memory/LESSONS.md  lessons Unknown learned about working better
   skills/<name>/SKILL.md   reusable procedures Unknown wrote for itself
   logs/YYYY-MM-DD.md       conversation log, searchable with search_history
@@ -19,9 +20,10 @@ import config
 FILES = {
     "memory": config.MEMORY_DIR / "MEMORY.md",
     "user": config.MEMORY_DIR / "USER.md",
+    "style": config.MEMORY_DIR / "STYLE.md",
     "lessons": config.MEMORY_DIR / "LESSONS.md",
 }
-LIMITS = {"memory": 6000, "user": 3000, "lessons": 4000}  # characters, keeps the prompt lean
+LIMITS = {"memory": 6000, "user": 3000, "style": 2000, "lessons": 4000}  # characters, keeps the prompt lean
 
 
 # ── memory entries ─────────────────────────────────────────────────────────────

@@ -1,0 +1,16 @@
+[
+  {
+    "name": "lmstudio",
+    "label": "LM Studio on my PC",
+    "base_url": "http://192.168.1.20:1234/v1",
+    "api_key": "",
+    "model": "qwen2.5-coder-14b-instruct"
+  },
+  {
+    "name": "fireworks",
+    "label": "Fireworks AI",
+    "base_url": "https://api.fireworks.ai/inference/v1",
+    "api_key_env": "FIREWORKS_API_KEY",
+    "model": "accounts/fireworks/models/llama-v3p3-70b-instruct"
+  }
+]

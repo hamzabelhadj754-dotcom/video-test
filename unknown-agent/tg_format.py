@@ -43,6 +43,7 @@ def _inline(text: str) -> str:
     text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text, flags=re.S)
     text = re.sub(r"__(.+?)__", r"<b>\1</b>", text, flags=re.S)
     text = re.sub(r"(?<![\w*])\*(?![\s*])(.+?)(?<![\s*])\*(?![\w*])", r"<i>\1</i>", text)
+    text = re.sub(r"(?<![\w_])_(?![\s_])(.+?)(?<![\s_])_(?![\w_])", r"<i>\1</i>", text)
     text = re.sub(r"~~(.+?)~~", r"<s>\1</s>", text)
     text = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r'<a href="\2">\1</a>', text)
     text = re.sub(r"^&gt;\s?(.*)$", r"<blockquote>\1</blockquote>", text, flags=re.M)
@@ -58,3 +59,17 @@ def to_html(markdown: str) -> str:
         else:
             out.append(_inline(part))
     return "".join(out).strip()
+
+
+async def send_reply(bot, chat_id: int, text: str, reply_to: int | None = None) -> None:
+    """Send markdown as Telegram HTML, split into chunks; falls back to plain text if Telegram objects."""
+    from telegram.constants import ParseMode
+    from telegram.error import BadRequest
+
+    for n, chunk in enumerate(split_markdown(text)):
+        extra = {"reply_to_message_id": reply_to} if (reply_to and n == 0) else {}
+        try:
+            await bot.send_message(chat_id, to_html(chunk), parse_mode=ParseMode.HTML,
+                                   disable_web_page_preview=True, **extra)
+        except BadRequest:
+            await bot.send_message(chat_id, chunk, disable_web_page_preview=True)
