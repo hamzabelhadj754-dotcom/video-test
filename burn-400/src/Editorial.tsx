@@ -49,18 +49,22 @@ const p = (f: number, a: number, b: number, e: (t: number) => number = (t) => t)
   interpolate(f, [a, b], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: e });
 
 // ── timeline: six pages, each slides in over the last like a magazine stack ─
-const PAGES = [0, 75, 135, 240, 345, 405];
-export const TOTAL = 450;
+// Page lengths are set by reading time (≥1.5× the time to read each page).
+const DUR = [84, 96, 165, 165, 105, 105]; // 2.8s · 3.2s · 5.5s · 5.5s · 3.5s · 3.5s = 24s
+const PAGES = DUR.map((_, i) => DUR.slice(0, i).reduce((a, b) => a + b, 0));
+export const TOTAL = DUR.reduce((a, b) => a + b, 0);
 
-// Every page change is a different, motivated camera move (centre frame = the cut).
+// Every page change is a different, motivated camera move (at = the cut). Transition speeds are fixed;
+// only the reading holds grew.
 type Kind = "hole" | "whip" | "scroll" | "photo" | "flip";
-const TR: { at: number; a: number; b: number; kind: Kind }[] = [
-  { at: 75, a: 60, b: 87, kind: "hole" }, // dive through the hole of the middle "0" of 400
-  { at: 135, a: 127, b: 143, kind: "whip" }, // whip pan across the spread
-  { at: 240, a: 229, b: 251, kind: "scroll" }, // tilt down: the list keeps going
-  { at: 345, a: 334, b: 358, kind: "photo" }, // into the plank photo, out of the stretch photo
-  { at: 405, a: 394, b: 418, kind: "flip" }, // 3D page turn
+const KINDS: [Kind, number, number][] = [
+  ["hole", 15, 12], // dive through the hole of the middle "0" of 400
+  ["whip", 8, 8], // whip pan across the spread
+  ["scroll", 11, 11], // tilt down: the list keeps going
+  ["photo", 11, 13], // into the plank photo, out of the stretch photo
+  ["flip", 11, 13], // 3D page turn
 ];
+const TR = KINDS.map(([kind, before, after], i) => ({ kind, at: PAGES[i + 1], a: PAGES[i + 1] - before, b: PAGES[i + 1] + after }));
 // content clock offset per page, so pages that arrive "already printed" are fully in
 const OFF = [9, 9, 9, 52, 28, 34];
 const HOLE = { x: 551, y: 664 }; // counter of the middle 0 (measured)
@@ -416,7 +420,7 @@ export const Editorial: React.FC = () => {
       case 1:
         return { transform: `translateX(${40 - 80 * L}px) scale(1.03)` };
       case 2:
-        return { transform: `translateY(${-56 * L}px)` };
+        return { transform: `translateY(${-24 * L}px)` };
       case 3:
         return { transform: `scale(${1 + 0.07 * L})`, transformOrigin: `${PLANK_C.x}px ${PLANK_C.y}px` };
       case 4:
