@@ -113,7 +113,7 @@ const Sticker: React.FC<{ t: number; delay?: number; color: string; children: Re
 };
 
 // A photo element "placed" on the page: white sticker border + soft paper shadow, gentle float.
-const Cutout: React.FC<{ src: string; t: number; delay?: number; x: number; y: number; w: number; rot?: number; f: number; z?: number }> = ({
+const Cutout: React.FC<{ src: string; t: number; delay?: number; x: number; y: number; w: number; rot?: number; f: number; z?: number; drift?: number }> = ({
   src,
   t,
   delay = 0,
@@ -123,9 +123,11 @@ const Cutout: React.FC<{ src: string; t: number; delay?: number; x: number; y: n
   rot = 0,
   f,
   z,
+  drift,
 }) => {
   const a = p(t, delay, delay + 13, OUT);
-  const float = Math.sin((f + delay * 7) / 38) * 5;
+  // cutouts sit on a layer above the paper: they float and drift a little faster than the page
+  const float = Math.sin((f + delay * 7) / 38) * 5 + (drift ?? -Math.max(0, t) * 0.35);
   return (
     <Img
       src={staticFile(`cut/${src}_bw.png`)}
@@ -160,7 +162,7 @@ const Hook: React.FC<{ t: number; f: number }> = ({ t, f }) => {
         <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 112, color: INK, lineHeight: 1 }}>how to burn</div>
       </Mask>
       {/* the athlete stands BEHIND the numerals: legs above, hands below (cover-style depth) */}
-      <Cutout src="handstand" t={tt} x={600} y={300} w={300} rot={2} f={f} />
+      <Cutout src="handstand" t={tt} x={600} y={300} w={300} rot={2} f={f} drift={-Math.max(0, f) * 0.6} />
       <div
         style={{
           position: "absolute",
@@ -175,7 +177,7 @@ const Hook: React.FC<{ t: number; f: number }> = ({ t, f }) => {
           letterSpacing: "-0.05em",
           lineHeight: 1,
           color: INK,
-          transform: `translateY(${Math.sin(f / 40) * 4}px)`,
+          transform: `translateY(${Math.max(0, f) * 0.18}px)`,
         }}
       >
         400
@@ -356,13 +358,13 @@ export const Editorial: React.FC = () => {
       case 2:
         return (
           <Moves t={t} f={f} rows={PAGE_A} first={1} title="legs & lungs." page={3}>
-            <Cutout src="sneakers" t={t} delay={24} x={770} y={290} w={230} rot={-9} f={f} />
+            <Cutout src="sneakers" t={t} delay={24} x={770} y={300} w={230} rot={-9} f={f} drift={Math.max(0, t) * 0.25} />
           </Moves>
         );
       case 3:
         return (
           <Moves t={t} f={f} rows={PAGE_B} first={5} title="full body." page={4}>
-            <Cutout src="plank" t={t} delay={26} x={812} y={168} w={300} rot={3} f={f} />
+            <Cutout src="plank" t={t} delay={26} x={812} y={262} w={290} rot={3} f={f} drift={Math.max(0, t) * 0.25} />
           </Moves>
         );
       case 4:
@@ -409,7 +411,14 @@ export const Editorial: React.FC = () => {
             }}
           >
             {[0, 1, 2, 3, 4].map(shade)}
-            {renderPage(i, f - start + 9) /* content is already on the sheet as it slides in */}
+            <AbsoluteFill
+              style={{
+                transform: `scale(${1 + 0.04 * p(f, start - IN_DUR, (next ?? TOTAL) + 4)})`,
+                transformOrigin: "50% 42%",
+              }}
+            >
+              {renderPage(i, f - start + 9) /* content is already on the sheet as it slides in */}
+            </AbsoluteFill>
             <AbsoluteFill style={{ background: `rgba(17,17,17,${covered * 0.22})` }} />
           </AbsoluteFill>
         );
