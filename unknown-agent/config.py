@@ -42,6 +42,7 @@ WEB_TOOLS = _flag("UNKNOWN_WEB_TOOLS")
 REFLECT_ON_NEW = _flag("UNKNOWN_REFLECT_ON_NEW")
 MAX_TOOL_ROUNDS = int(os.environ.get("UNKNOWN_MAX_TOOL_ROUNDS", "40"))
 CONTEXT_CHARS = int(os.environ.get("UNKNOWN_CONTEXT_CHARS", "300000"))  # history budget for non-Claude models
+FALLBACKS = [x.strip() for x in os.environ.get("UNKNOWN_FALLBACKS", "").split(",") if x.strip()]  # busy → try next
 MEMORY_NUDGE_EVERY = int(os.environ.get("UNKNOWN_MEMORY_NUDGE_EVERY", "6"))  # user turns between memory checks
 
 DATA_DIR = _path("UNKNOWN_HOME", "~/.unknown")

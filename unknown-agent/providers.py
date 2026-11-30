@@ -53,6 +53,37 @@ PRESETS: dict[str, dict] = {
                        model="kimi-latest"),
     "qwen":       dict(label="Qwen · Alibaba", base_url="https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
                        key_env="DASHSCOPE_API_KEY", model="qwen-max"),
+    # ── free / free-tier friendly ──
+    "openrouter-free": dict(label="🆓 OpenRouter Free models", base_url="https://openrouter.ai/api/v1",
+                       key_env="OPENROUTER_API_KEY", model="openrouter/free", model_filter="free"),
+    "nvidia":     dict(label="🆓 NVIDIA NIM", base_url="https://integrate.api.nvidia.com/v1", key_env="NVIDIA_API_KEY",
+                       model="meta/llama-3.3-70b-instruct"),
+    "cerebras":   dict(label="🆓 Cerebras (ultra fast)", base_url="https://api.cerebras.ai/v1",
+                       key_env="CEREBRAS_API_KEY", model="gpt-oss-120b"),
+    "sambanova":  dict(label="🆓 SambaNova", base_url="https://api.sambanova.ai/v1", key_env="SAMBANOVA_API_KEY",
+                       model="Meta-Llama-3.3-70B-Instruct"),
+    "huggingface": dict(label="🆓 Hugging Face", base_url="https://router.huggingface.co/v1", key_env="HF_TOKEN",
+                       model="openai/gpt-oss-120b"),
+    "zai":        dict(label="🆓 Z.ai GLM", base_url="https://api.z.ai/api/paas/v4", key_env="ZAI_API_KEY",
+                       model="glm-4.5-flash"),
+    "cohere":     dict(label="🆓 Cohere", base_url="https://api.cohere.ai/compatibility/v1", key_env="COHERE_API_KEY",
+                       model="command-a-03-2025"),
+    "cloudflare": dict(label="🆓 Cloudflare Workers AI",
+                       base_url="https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1",
+                       key_env="CLOUDFLARE_API_TOKEN", model="@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+                       needs_env="CLOUDFLARE_ACCOUNT_ID"),
+    # ── more paid / pay-as-you-go ──
+    "fireworks":  dict(label="Fireworks AI", base_url="https://api.fireworks.ai/inference/v1",
+                       key_env="FIREWORKS_API_KEY", model="accounts/fireworks/models/llama-v3p3-70b-instruct"),
+    "deepinfra":  dict(label="DeepInfra", base_url="https://api.deepinfra.com/v1/openai", key_env="DEEPINFRA_API_KEY",
+                       model="meta-llama/Llama-3.3-70B-Instruct"),
+    "novita":     dict(label="Novita AI", base_url="https://api.novita.ai/v3/openai", key_env="NOVITA_API_KEY",
+                       model="meta-llama/llama-3.3-70b-instruct"),
+    "nebius":     dict(label="Nebius AI Studio", base_url="https://api.studio.nebius.com/v1", key_env="NEBIUS_API_KEY",
+                       model="meta-llama/Llama-3.3-70B-Instruct"),
+    "hyperbolic": dict(label="Hyperbolic", base_url="https://api.hyperbolic.xyz/v1", key_env="HYPERBOLIC_API_KEY",
+                       model="meta-llama/Llama-3.3-70B-Instruct"),
+    # ── local / your own ──
     "ollama":     dict(label="Ollama (local)", base_url="http://localhost:11434/v1", key_env="", keyless=True,
                        model="llama3.2", enable_env="OLLAMA_MODEL"),
     "custom":     dict(label="Custom endpoint", base_url_env="CUSTOM_BASE_URL", key_env="CUSTOM_API_KEY",
@@ -69,6 +100,7 @@ class ProviderConfig:
     api_key: str = ""
     base_url: str = ""
     headers: dict = field(default_factory=dict)
+    model_filter: str = ""    # "free" → only show free models in /model
 
 
 def load_providers() -> dict[str, ProviderConfig]:
@@ -79,14 +111,18 @@ def load_providers() -> dict[str, ProviderConfig]:
         enable = os.environ.get(p.get("enable_env", ""), "").strip() if p.get("enable_env") else ""
         if not key and not (p.get("keyless") and enable):
             continue
-        up = name.upper()
+        if p.get("needs_env") and not os.environ.get(p["needs_env"], "").strip():
+            continue
+        up = re.sub(r"\W", "_", name.upper())
         model = os.environ.get(f"{up}_MODEL") or (os.environ.get("UNKNOWN_MODEL") if name == "anthropic" else "") \
             or p["model"]
         base = os.environ.get(p["base_url_env"], "") if p.get("base_url_env") else os.environ.get(f"{up}_BASE_URL", "")
-        found[name] = ProviderConfig(name, p["label"], p.get("kind", "openai"), model.strip(), key,
-                                     (base or p.get("base_url", "")).rstrip("/"))
-    if "openrouter" in found:
-        found["openrouter"].headers.update({"X-Title": "Unknown agent"})
+        base = (base or p.get("base_url", "")).format_map(os.environ).rstrip("/")
+        found[name] = ProviderConfig(name, p["label"], p.get("kind", "openai"), model.strip(), key, base,
+                                     model_filter=p.get("model_filter", ""))
+    for name in ("openrouter", "openrouter-free"):
+        if name in found:
+            found[name].headers.update({"X-Title": "Unknown agent"})
 
     extra = config.BASE_DIR / "providers.json"
     if extra.exists():
@@ -119,9 +155,10 @@ class Reply:
 
 
 class ProviderError(Exception):
-    def __init__(self, message: str, rollback: bool = False):
+    def __init__(self, message: str, rollback: bool = False, busy: bool = False):
         super().__init__(message)
         self.rollback = rollback   # the request itself was bad → undo this turn so history stays clean
+        self.busy = busy           # rate limit / overload → worth trying a fallback provider
 
 
 class HistoryMismatch(Exception):
@@ -186,7 +223,9 @@ class AnthropicProvider:
         except (a.AuthenticationError, a.PermissionDeniedError, a.NotFoundError) as e:
             raise ProviderError(f"Claude: {e.message} (check ANTHROPIC_API_KEY / the model name)", rollback=True) from e
         except a.APIError as e:
-            raise ProviderError(f"Claude API error: {e}") from e
+            busy = isinstance(e, a.APIConnectionError) or getattr(e, "status_code", 0) in (429, 529) \
+                or getattr(e, "status_code", 0) >= 500
+            raise ProviderError(f"Claude API error: {e}", busy=busy) from e
 
         content = [b.to_dict() for b in resp.content]
         texts = [b.text for b in resp.content if b.type == "text" and b.text.strip()]
@@ -309,6 +348,7 @@ class OpenAICompatProvider:
             headers["Authorization"] = f"Bearer {cfg.api_key}"
         self.http = httpx.AsyncClient(base_url=cfg.base_url, headers=headers, timeout=httpx.Timeout(600, connect=20),
                                       transport=transport)
+        self._fallback_ready = bool(os.environ.get("UNKNOWN_FALLBACKS", "").strip())  # fail fast if we can fall back
 
     async def _post(self, path: str, payload: dict) -> dict:
         for attempt in range(4):
@@ -320,8 +360,9 @@ class OpenAICompatProvider:
                 await asyncio.sleep(2 ** attempt)
                 continue
             if r.status_code in (408, 429) or r.status_code >= 500:
-                if attempt == 3:
-                    raise ProviderError(f"{self.cfg.label} is busy ({r.status_code}): {r.text[:300]}")
+                if attempt == 3 or (attempt == 1 and self._fallback_ready):
+                    raise ProviderError(f"{self.cfg.label} is busy or rate-limited ({r.status_code}): {r.text[:300]}",
+                                        busy=True)
                 await asyncio.sleep(float(r.headers.get("retry-after", 2 ** (attempt + 1))))
                 continue
             if r.status_code >= 400:
@@ -376,8 +417,11 @@ class OpenAICompatProvider:
         r = await self.http.get("/models")
         r.raise_for_status()
         data = r.json()
-        items = data.get("data", data) if isinstance(data, dict) else data
-        ids = [(m.get("id") or m.get("name", "")).removeprefix("models/") for m in items if isinstance(m, dict)]
+        items = [m for m in (data.get("data", data) if isinstance(data, dict) else data) if isinstance(m, dict)]
+        if self.cfg.model_filter == "free":  # OpenRouter: free variants that can use tools
+            items = [m for m in items if str(m.get("id", "")).endswith(":free")
+                     and "tools" in (m.get("supported_parameters") or ["tools"])]
+        ids = [(m.get("id") or m.get("name", "")).removeprefix("models/") for m in items]
         return [i for i in ids if i and not any(w in i.lower() for w in _SKIP_MODEL_WORDS)]
 
 

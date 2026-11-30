@@ -92,6 +92,7 @@ class Brain:
         self.sessions: dict[int, Session] = {}
         self.locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.last_usage: dict[int, dict] = {}
+        self.fallback_notes: dict[int, str] = {}
         try:
             self.settings: dict = json.loads(SETTINGS.read_text(encoding="utf-8"))
         except (FileNotFoundError, json.JSONDecodeError):
@@ -151,6 +152,22 @@ class Brain:
             tool_defs = tools.tool_list(None)
         return await client.complete(model, s.system, s.messages, tool_defs)
 
+    async def _call_with_fallback(self, s: Session, name: str, model: str) -> providers.Reply:
+        """Try the chat's provider; if it's rate-limited/overloaded, walk UNKNOWN_FALLBACKS."""
+        chain = [(name, model)] + [(n, self.configs[n].model) for n in config.FALLBACKS
+                                   if n in self.configs and n != name and self.configs[n].model]
+        for i, (n, m) in enumerate(chain):
+            try:
+                reply = await self._call(s, n, m)
+                if i:
+                    self.fallback_notes[s.chat_id] = f"🔁 {self.configs[name].label} was busy — answered with {self.configs[n].label}"
+                return reply
+            except providers.ProviderError as e:
+                if not e.busy or i == len(chain) - 1:
+                    raise
+                log.warning("%s busy (%s) → trying %s", n, e, chain[i + 1][0])
+        raise providers.ProviderError("no provider available")
+
     # ── the agent loop ─────────────────────────────────────────────────────
     async def run_turn(self, chat_id: int, user_content, ctx: tools.ToolContext,
                        on_progress: ProgressFn | None = None, log_text: str | None = None) -> str:
@@ -166,10 +183,11 @@ class Brain:
             memory.log("user", log_text)
         stripped = False
         final = ""
+        self.fallback_notes.pop(chat_id, None)
 
         for _ in range(config.MAX_TOOL_ROUNDS):
             try:
-                reply = await self._call(s, name, model)
+                reply = await self._call_with_fallback(s, name, model)
             except providers.HistoryMismatch:
                 if stripped:
                     del s.messages[checkpoint:]
@@ -228,6 +246,8 @@ class Brain:
 
         s.save()
         final = final.strip() or "✅"
+        if self.fallback_notes.get(chat_id):
+            final += f"\n\n_{self.fallback_notes[chat_id]}_"
         memory.log("unknown", final)
         return final
 

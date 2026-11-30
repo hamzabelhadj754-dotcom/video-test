@@ -3,7 +3,7 @@
 <h1 align="center">Unknown ◈</h1>
 <p align="center"><i>no name. no face. just results.</i></p>
 
-Unknown is a personal AI agent. It lives on your Android phone inside **Termux**, and you talk to it through **Telegram**. It learns who you are and how you talk, and it uses tools to actually get things done. You choose which AI powers it: Claude, GPT, Gemini, Grok, DeepSeek, Groq, Mistral, OpenRouter, local Ollama, or your own endpoint.
+Unknown is a personal AI agent. It lives on your Android phone inside **Termux**, and you talk to it through **Telegram**. It learns who you are and how you talk, and it uses tools to actually get things done. You choose which AI powers it: Claude, GPT, Gemini, Grok, DeepSeek, Groq, Mistral, OpenRouter (including the free models), NVIDIA NIM, Cerebras, Hugging Face, local Ollama, your own endpoint, and more.
 
 ## Powers
 
@@ -11,7 +11,7 @@ Unknown is a personal AI agent. It lives on your Android phone inside **Termux**
 |---|---|
 | 🧠 **Remembers you** | Keeps facts about you, your projects, **and the way you talk**: dialect (Darija, Arabic, French…), slang, emoji habits, and how long you like replies. It mirrors that style. Every few messages it quietly checks whether it learned something worth saving. |
 | 🔁 **Improves itself** | Writes down **lessons** when it fixes a mistake. Writes its own **skills** (step-by-step guides) for tasks it repeats. When you send `/new`, it reflects on the session and saves what matters. |
-| 🔌 **Any AI provider** | Supports 12 providers plus custom endpoints. Switch with `/model`, which has buttons and shows each provider's live model list. Your conversation history carries over when you switch. |
+| 🔌 **Any AI provider** | Supports 25+ providers (many with free tiers) plus custom endpoints, with automatic fallback when one is busy. Switch with `/model`, which has buttons and shows each provider's live model list. Your conversation history carries over when you switch. |
 | 📦 **Repos & code** | Clones any repo, then reads, runs, and edits the code. Runs any command in Termux. |
 | 🌐 **Internet** | Searches the web, reads pages, finds real photos (image search), and downloads any file. With yt-dlp it can also grab videos and music. |
 | 📲 **Telegram powers** | Sends photos, **albums**, videos, audio, and documents. Reacts to your messages with emojis. Sends extra messages and shows live progress during long jobs. |
@@ -38,9 +38,20 @@ Put any of these keys in `.env`. Add as many as you like.
 | Together AI | `TOGETHER_API_KEY` | |
 | Moonshot Kimi | `MOONSHOT_API_KEY` | |
 | Qwen (Alibaba) | `DASHSCOPE_API_KEY` | |
+| 🆓 **OpenRouter Free** | `OPENROUTER_API_KEY` (same key) | Free models only. Default `openrouter/free` routes to a free model that supports tools. `/model` lists the free models that can use tools |
+| 🆓 **NVIDIA NIM** | `NVIDIA_API_KEY` | Free credits at build.nvidia.com, with many open models (Llama, Kimi, DeepSeek, Qwen, Nemotron…) |
+| 🆓 Cerebras | `CEREBRAS_API_KEY` | Extremely fast |
+| 🆓 SambaNova | `SAMBANOVA_API_KEY` | |
+| 🆓 Hugging Face | `HF_TOKEN` | One token for many hosted models |
+| 🆓 Z.ai GLM | `ZAI_API_KEY` | Has free "flash" models |
+| 🆓 Cohere | `COHERE_API_KEY` | Free trial key |
+| 🆓 Cloudflare Workers AI | `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` | Free daily quota |
+| Fireworks · DeepInfra · Novita · Nebius · Hyperbolic | `FIREWORKS_API_KEY` · `DEEPINFRA_API_KEY` · `NOVITA_API_KEY` · `NEBIUS_API_KEY` · `HYPERBOLIC_API_KEY` | Cheap pay-as-you-go hosts for open models |
 | Ollama (local) | `OLLAMA_MODEL` | Runs models on your phone or PC, with no API key |
 | **Custom** | `CUSTOM_BASE_URL`, `CUSTOM_API_KEY`, `CUSTOM_MODEL` | Any OpenAI-compatible server: LM Studio, vLLM, LiteLLM… |
 | More custom ones | `providers.json` | Copy `providers.example.json` |
+
+🆓 marks providers with a free tier. Free tiers have rate limits and their terms change often. Set **`UNKNOWN_FALLBACKS=openrouter-free,groq,nvidia,cerebras`** and when one provider is rate-limited or down, Unknown automatically answers with the next one. It tells you when that happens.
 
 Model names change often, so the defaults are only starting points. `/model` always shows each provider's **live** model list. Smaller models are worse at using tools. For the smartest agent, use Claude or another provider's top model.
 
@@ -115,6 +126,8 @@ Write the way you normally write, in any language. Some examples:
 
 - `UNKNOWN_EFFORT` sets how hard Claude thinks: `high` is the default. Use `medium` or `low` to save money, or `xhigh` for hard coding tasks.
 - `UNKNOWN_PROVIDER` sets the default provider. You can still switch per chat with `/model`.
+- `UNKNOWN_FALLBACKS` lists the backup providers to try when the current one is rate-limited or down.
+- **Free setup:** get a free OpenRouter key and a free NVIDIA key, set `UNKNOWN_PROVIDER=openrouter-free` and `UNKNOWN_FALLBACKS=nvidia,groq`, and Unknown costs you nothing. Free models are less capable than Claude or the top paid models, and they're weaker at using tools.
 - `UNKNOWN_MEMORY_NUDGE_EVERY=6` sets how often it does its quiet memory check. Use `0` to turn it off.
 - Long Claude chats are summarized automatically on the server. Other providers get the newest part of the conversation that fits (`UNKNOWN_CONTEXT_CHARS`). Send `/new` when you change topics.
 

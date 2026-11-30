@@ -7,10 +7,10 @@
     "model": "qwen2.5-coder-14b-instruct"
   },
   {
-    "name": "fireworks",
-    "label": "Fireworks AI",
-    "base_url": "https://api.fireworks.ai/inference/v1",
-    "api_key_env": "FIREWORKS_API_KEY",
-    "model": "accounts/fireworks/models/llama-v3p3-70b-instruct"
+    "name": "my-gateway",
+    "label": "My LiteLLM gateway",
+    "base_url": "https://llm.example.com/v1",
+    "api_key_env": "MY_GATEWAY_KEY",
+    "model": "gpt-oss-120b"
   }
 ]
