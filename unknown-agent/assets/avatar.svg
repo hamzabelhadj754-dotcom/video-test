@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640" width="640" height="640">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="38%" r="70%">
+      <stop offset="0" stop-color="#1b1640"/>
+      <stop offset=".55" stop-color="#0b0a18"/>
+      <stop offset="1" stop-color="#050508"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#b3a8ff" stop-opacity=".95"/>
+      <stop offset=".35" stop-color="#8b7bff" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#8b7bff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hood" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1d1a33"/>
+      <stop offset="1" stop-color="#0a0912"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8b7bff" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#8b7bff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="640" fill="url(#bg)"/>
+  <!-- orbit rings -->
+  <circle cx="320" cy="300" r="250" fill="none" stroke="#8b7bff" stroke-opacity=".10" stroke-width="2"/>
+  <circle cx="320" cy="300" r="210" fill="none" stroke="#8b7bff" stroke-opacity=".08" stroke-width="1" stroke-dasharray="4 10"/>
+  <!-- hood / shoulders -->
+  <path d="M320 92 C 214 92 150 186 150 300 C 150 360 166 404 186 440 C 120 470 78 530 64 640 L 576 640 C 562 530 520 470 454 440 C 474 404 490 360 490 300 C 490 186 426 92 320 92 Z"
+        fill="url(#hood)"/>
+  <path d="M320 92 C 214 92 150 186 150 300 C 150 360 166 404 186 440" fill="none" stroke="url(#rim)" stroke-width="3"/>
+  <path d="M320 92 C 426 92 490 186 490 300 C 490 360 474 404 454 440" fill="none" stroke="#8b7bff" stroke-opacity=".25" stroke-width="2"/>
+  <!-- the void where a face should be -->
+  <ellipse cx="320" cy="300" rx="112" ry="138" fill="#020203"/>
+  <!-- the signal glyph -->
+  <circle cx="320" cy="292" r="96" fill="url(#glow)"/>
+  <g transform="translate(320 292)">
+    <path d="M0 -46 L46 0 L0 46 L-46 0 Z" fill="none" stroke="#d9d3ff" stroke-width="7" stroke-linejoin="round"/>
+    <path d="M0 -20 L20 0 L0 20 L-20 0 Z" fill="#ffffff"/>
+  </g>
+</svg>

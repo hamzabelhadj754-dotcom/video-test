@@ -1,0 +1,104 @@
+<!doctype html>
+<!--
+  Unknown ◈ signature template.
+  Unknown starts every HTML file it makes from this look: void-black, one violet signal color,
+  monospace labels, generous spacing, mobile-first. Replace the content; keep the tokens.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Untitled ◈ Unknown</title>
+<style>
+  :root {
+    --bg: #07070b;
+    --surface: #101018;
+    --surface-2: #171724;
+    --line: #262636;
+    --text: #e9e8f2;
+    --muted: #8d8ba3;
+    --signal: #8b7bff;        /* Unknown's one color */
+    --signal-soft: rgba(139, 123, 255, .14);
+    --ok: #4fd1a5;
+    --warn: #ffb454;
+    --radius: 14px;
+    --mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Arabic", sans-serif;
+    color-scheme: dark;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f6f5fb; --surface: #ffffff; --surface-2: #efedf8; --line: #dedbec;
+      --text: #15141d; --muted: #66647a; --signal: #5b48e8; --signal-soft: rgba(91, 72, 232, .1);
+      color-scheme: light;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.65 var(--sans);
+    background-image: radial-gradient(60rem 30rem at 85% -10%, var(--signal-soft), transparent 70%);
+    min-height: 100vh;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 40px 16px 64px; }
+
+  .mark { font: 500 12px/1 var(--mono); letter-spacing: .22em; text-transform: uppercase; color: var(--muted);
+          display: flex; align-items: center; gap: 10px; }
+  .mark b { color: var(--signal); font-size: 16px; letter-spacing: 0; }
+  h1 { font-size: clamp(30px, 8vw, 46px); line-height: 1.1; letter-spacing: -.02em; margin: 18px 0 10px; }
+  h2 { font-size: 21px; margin: 40px 0 12px; letter-spacing: -.01em; }
+  h2::before { content: "◈ "; color: var(--signal); font-size: .8em; }
+  p { margin: 0 0 14px; }
+  .lede { color: var(--muted); font-size: 18px; }
+  a { color: var(--signal); text-underline-offset: 3px; }
+
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+          padding: 18px; margin: 14px 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+  .stat { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; }
+  .stat .k { font: 12px var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: .1em; }
+  .stat .v { font-size: 26px; font-weight: 650; margin-top: 4px; }
+  .tag { display: inline-block; font: 12px var(--mono); padding: 3px 9px; border-radius: 99px;
+         background: var(--signal-soft); color: var(--signal); }
+
+  pre, code { font-family: var(--mono); font-size: 13.5px; }
+  code { background: var(--surface-2); padding: 2px 6px; border-radius: 6px; }
+  pre { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+        padding: 14px; overflow-x: auto; }
+  pre code { background: none; padding: 0; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 15px; }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); }
+  th, td { text-align: start; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  th { font: 12px var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--muted);
+       background: var(--surface); }
+  tr:last-child td { border-bottom: 0; }
+
+  ul { padding-inline-start: 20px; }
+  li::marker { color: var(--signal); }
+  hr { border: 0; border-top: 1px solid var(--line); margin: 36px 0; }
+  footer { margin-top: 56px; font: 12px var(--mono); color: var(--muted); letter-spacing: .08em; }
+</style>
+</head>
+<body>
+<main>
+  <div class="mark"><b>◈</b> unknown · report</div>
+  <h1>Title goes here</h1>
+  <p class="lede">One sentence that says what this page is and why it matters.</p>
+
+  <div class="grid">
+    <div class="stat"><div class="k">metric</div><div class="v">42</div></div>
+    <div class="stat"><div class="k">status</div><div class="v">ok</div></div>
+  </div>
+
+  <h2>Section</h2>
+  <div class="card">
+    <p>Body text. <span class="tag">tag</span></p>
+    <pre><code>code sample</code></pre>
+  </div>
+
+  <footer>◈ made by unknown</footer>
+</main>
+</body>
+</html>

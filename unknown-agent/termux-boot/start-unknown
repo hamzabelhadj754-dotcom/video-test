@@ -1,0 +1,5 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# Optional: start Unknown when the phone boots (needs the Termux:Boot app).
+# Install:  mkdir -p ~/.termux/boot && cp termux-boot/start-unknown ~/.termux/boot/ && chmod +x ~/.termux/boot/start-unknown
+termux-wake-lock
+cd ~/unknown-agent && ./run.sh >> ~/.unknown/agent.log 2>&1
