@@ -25,7 +25,8 @@ if (typeof document !== "undefined" && !document.getElementById("ed-fonts")) {
 @font-face{font-family:"${SERIF}";src:url(data:font/woff2;base64,${SERIF_B64}) format("woff2");font-style:normal;font-display:block}
 @font-face{font-family:"${SERIF}";src:url(data:font/woff2;base64,${SERIF_ITALIC_B64}) format("woff2");font-style:italic;font-display:block}
 @font-face{font-family:"${SANS}";src:url(data:font/woff2;base64,${INTER_TIGHT_B64}) format("woff2");font-weight:100 900;font-display:block}
-@font-face{font-family:"${MONO}";src:url(data:font/woff2;base64,${MONO_B64}) format("woff2");font-weight:100 800;font-display:block}`;
+@font-face{font-family:"${MONO}";src:url(data:font/woff2;base64,${MONO_B64}) format("woff2");font-weight:100 800;font-display:block}
+.lite img{filter:none!important}`;
   document.head.appendChild(st);
 }
 const useFonts = () => {
@@ -44,14 +45,30 @@ const useFonts = () => {
 };
 
 const OUT = Easing.bezier(0.16, 1, 0.3, 1);
-const SHEET = Easing.bezier(0.7, 0, 0.18, 1);
 const p = (f: number, a: number, b: number, e: (t: number) => number = (t) => t) =>
   interpolate(f, [a, b], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: e });
 
 // ── timeline: six pages, each slides in over the last like a magazine stack ─
 const PAGES = [0, 75, 135, 240, 345, 405];
 export const TOTAL = 450;
-const IN_DUR = 14;
+
+// Every page change is a different, motivated camera move (centre frame = the cut).
+type Kind = "hole" | "whip" | "scroll" | "photo" | "flip";
+const TR: { at: number; a: number; b: number; kind: Kind }[] = [
+  { at: 75, a: 60, b: 87, kind: "hole" }, // dive through the hole of the middle "0" of 400
+  { at: 135, a: 127, b: 143, kind: "whip" }, // whip pan across the spread
+  { at: 240, a: 229, b: 251, kind: "scroll" }, // tilt down: the list keeps going
+  { at: 345, a: 334, b: 358, kind: "photo" }, // into the plank photo, out of the stretch photo
+  { at: 405, a: 394, b: 418, kind: "flip" }, // 3D page turn
+];
+// content clock offset per page, so pages that arrive "already printed" are fully in
+const OFF = [9, 9, 9, 52, 28, 34];
+const HOLE = { x: 551, y: 664 }; // counter of the middle 0 (measured)
+const PLANK_C = { x: 957, y: 500 };
+const HAM_C = { x: 710, y: 699 };
+const EIO = Easing.bezier(0.65, 0, 0.35, 1);
+const EI = Easing.bezier(0.6, 0, 1, 0.5);
+const TABLE = "#C9C4BA"; // what you see between pages during pans
 
 // ── primitives ───────────────────────────────────────────────────────────────
 const Mask: React.FC<{ t: number; delay?: number; children: React.ReactNode; style?: React.CSSProperties }> = ({
@@ -391,45 +408,169 @@ export const Editorial: React.FC = () => {
     />
   );
 
+  // base camera inside each page: never fully still, and each move leads into its exit
+  const camera = (i: number, L: number): React.CSSProperties => {
+    switch (i) {
+      case 0:
+        return { transform: `scale(${1 + 0.06 * L})`, transformOrigin: `${HOLE.x}px ${HOLE.y}px` };
+      case 1:
+        return { transform: `translateX(${40 - 80 * L}px) scale(1.03)` };
+      case 2:
+        return { transform: `translateY(${-56 * L}px)` };
+      case 3:
+        return { transform: `scale(${1 + 0.07 * L})`, transformOrigin: `${PLANK_C.x}px ${PLANK_C.y}px` };
+      case 4:
+        return { transform: `scale(${1.08 - 0.08 * L})`, transformOrigin: `${HAM_C.x}px ${HAM_C.y}px` };
+      default:
+        return { transform: `scale(${1 + 0.05 * L}) rotate(${-0.8 * L}deg)`, transformOrigin: "50% 45%" };
+    }
+  };
+
+  // motion blur amount for the pans (pixels per frame of travel → blur)
+  let blurX = 0;
+  let blurY = 0;
+  TR.forEach((tr) => {
+    if (f < tr.a || f > tr.b) return;
+    const v = Math.abs(p(f + 0.5, tr.a, tr.b, EIO) - p(f - 0.5, tr.a, tr.b, EIO));
+    if (tr.kind === "whip") blurX = Math.min(48, v * 1180 * 0.11);
+    if (tr.kind === "scroll") blurY = Math.min(48, v * 1960 * 0.11);
+  });
+
+  const pages = PAGES.map((start, i) => {
+    const vis0 = i === 0 ? 0 : TR[i - 1].a;
+    const vis1 = i === PAGES.length - 1 ? TOTAL : TR[i].b;
+    if (f < vis0 || f > vis1) return null;
+    const L = p(f, vis0, vis1);
+    let outer: React.CSSProperties = {};
+    let z = i;
+    let shadeTop = 0;
+    let blur = 0;
+    let useMB = false;
+    let hidden = false;
+    let heavy = false; // big zooms: drop per-cutout shadow filters (hidden by motion blur anyway)
+
+    // leaving this page
+    const ex = TR[i];
+    if (ex && f >= ex.a) {
+      switch (ex.kind) {
+        case "hole": {
+          const u = p(f, ex.a, ex.at + 1, EI);
+          outer = { transform: `scale(${Math.pow(30, u)})`, transformOrigin: `${HOLE.x}px ${HOLE.y}px` };
+          heavy = Math.pow(30, u) > 1.6;
+          blur = 7 * u * u;
+          hidden = f > ex.at + 1;
+          break;
+        }
+        case "whip": {
+          const e = p(f, ex.a, ex.b, EIO);
+          outer = { transform: `translateX(${-1180 * e}px) rotate(${-1.2 * Math.sin(Math.PI * e)}deg)` };
+          useMB = true;
+          break;
+        }
+        case "scroll": {
+          const e = p(f, ex.a, ex.b, EIO);
+          outer = { transform: `translateY(${-1960 * e}px)` };
+          useMB = true;
+          break;
+        }
+        case "photo": {
+          const u = p(f, ex.a, ex.at, EI);
+          outer = { transform: `scale(${Math.pow(10, u)})`, transformOrigin: `${PLANK_C.x}px ${PLANK_C.y}px` };
+          heavy = Math.pow(10, u) > 1.6;
+          blur = 9 * u * u;
+          hidden = f > ex.at;
+          break;
+        }
+        case "flip": {
+          const e = p(f, ex.a, ex.b, EIO);
+          outer = {
+            transform: `perspective(2600px) rotateY(${-112 * e}deg)`,
+            transformOrigin: "0% 50%",
+            backfaceVisibility: "hidden",
+          };
+          shadeTop = 0.45 * Math.sin(Math.PI * Math.min(1, e * 1.1));
+          z = 20; // the turning page stays on top of the next one
+          break;
+        }
+      }
+    }
+    // arriving on this page
+    const en = TR[i - 1];
+    if (en && f <= en.b) {
+      switch (en.kind) {
+        case "hole": {
+          if (f < en.at - 1) hidden = true;
+          const v = p(f, en.at - 1, en.b, OUT);
+          outer = { transform: `scale(${1.22 - 0.22 * v})`, transformOrigin: `${HOLE.x}px ${HOLE.y}px`, opacity: p(f, en.at - 1, en.at + 3) };
+          blur = (1 - v) * 10;
+          z = 30;
+          break;
+        }
+        case "whip": {
+          const e = p(f, en.a, en.b, EIO);
+          outer = { transform: `translateX(${1180 * (1 - e)}px) rotate(${1.2 * Math.sin(Math.PI * e)}deg)` };
+          useMB = true;
+          break;
+        }
+        case "scroll": {
+          const e = p(f, en.a, en.b, EIO);
+          outer = { transform: `translateY(${1960 * (1 - e)}px)` };
+          useMB = true;
+          break;
+        }
+        case "photo": {
+          if (f < en.at) hidden = true;
+          const v = p(f, en.at, en.b, OUT);
+          outer = { transform: `scale(${Math.pow(10, 1 - v)})`, transformOrigin: `${HAM_C.x}px ${HAM_C.y}px` };
+          heavy = Math.pow(10, 1 - v) > 1.6;
+          blur = 9 * (1 - v) * (1 - v);
+          z = 30;
+          break;
+        }
+        case "flip": {
+          const e = p(f, en.a, en.b, EIO);
+          outer = { transform: `scale(${0.95 + 0.05 * e})` };
+          shadeTop = 0.32 * (1 - e);
+          break;
+        }
+      }
+    }
+    if (hidden) return null;
+    return (
+      <AbsoluteFill
+        key={i}
+        className={heavy ? "lite" : undefined}
+        style={{
+          backgroundColor: PAPER,
+          overflow: "hidden",
+          zIndex: z,
+          boxShadow: "0 0 60px rgba(0,0,0,0.28)",
+          filter: useMB && (blurX > 0.5 || blurY > 0.5) ? "url(#mb)" : blur > 0.3 ? `blur(${blur}px)` : undefined,
+          ...outer,
+        }}
+      >
+        {[0, 1, 2, 3, 4].map(shade)}
+        <AbsoluteFill style={camera(i, L)}>{renderPage(i, f - start + OFF[i])}</AbsoluteFill>
+        {shadeTop > 0.005 && <AbsoluteFill style={{ background: `linear-gradient(90deg, rgba(0,0,0,${shadeTop * 0.6}) 0%, rgba(0,0,0,${shadeTop}) 100%)` }} />}
+      </AbsoluteFill>
+    );
+  });
+
   return (
-    <AbsoluteFill style={{ backgroundColor: PAPER }}>
-      {PAGES.map((start, i) => {
-        const next = PAGES[i + 1];
-        if (f < start - IN_DUR) return null;
-        if (next !== undefined && f >= next + 2) return null; // fully covered
-        const e = i === 0 ? 1 : p(f, start - IN_DUR, start, SHEET);
-        const covered = next === undefined ? 0 : p(f, next - IN_DUR, next, SHEET);
-        return (
-          <AbsoluteFill
-            key={i}
-            style={{
-              backgroundColor: PAPER,
-              transform: `translateY(${(1 - e) * 1980}px) rotate(${(1 - e) * 2.2}deg) scale(${1 - covered * 0.04})`,
-              transformOrigin: "50% 100%",
-              boxShadow: i === 0 ? undefined : "0 -24px 60px rgba(0,0,0,0.18)",
-              overflow: "hidden",
-            }}
-          >
-            {[0, 1, 2, 3, 4].map(shade)}
-            <AbsoluteFill
-              style={{
-                transform: `scale(${1 + 0.04 * p(f, start - IN_DUR, (next ?? TOTAL) + 4)})`,
-                transformOrigin: "50% 42%",
-              }}
-            >
-              {renderPage(i, f - start + 9) /* content is already on the sheet as it slides in */}
-            </AbsoluteFill>
-            <AbsoluteFill style={{ background: `rgba(17,17,17,${covered * 0.22})` }} />
-          </AbsoluteFill>
-        );
-      })}
+    <AbsoluteFill style={{ backgroundColor: TABLE }}>
+      <svg width={0} height={0} style={{ position: "absolute" }}>
+        <filter id="mb" x="-10%" y="-10%" width="120%" height="120%">
+          <feGaussianBlur stdDeviation={`${blurX} ${blurY}`} />
+        </filter>
+      </svg>
+      {pages}
       {/* fixed masthead */}
-      <div style={{ position: "absolute", top: 196, left: 84, right: 84, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+      <div style={{ position: "absolute", top: 196, left: 84, right: 84, display: "flex", justifyContent: "space-between", alignItems: "center", zIndex: 100 }}>
         <span style={{ fontFamily: MONO, fontSize: 22, letterSpacing: "0.3em", color: INK }}>HOME SERIES</span>
         <span style={{ fontFamily: MONO, fontSize: 22, letterSpacing: "0.3em", color: SOFT }}>VOL. 03</span>
       </div>
-      <AbsoluteFill style={{ background: "radial-gradient(ellipse 95% 85% at 50% 45%, rgba(0,0,0,0) 60%, rgba(40,34,26,0.16) 100%)" }} />
-      <AbsoluteFill style={{ mixBlendMode: "multiply", opacity: 0.16 }}>
+      <AbsoluteFill style={{ background: "radial-gradient(ellipse 95% 85% at 50% 45%, rgba(0,0,0,0) 60%, rgba(40,34,26,0.16) 100%)", zIndex: 101 }} />
+      <AbsoluteFill style={{ mixBlendMode: "multiply", opacity: 0.16, zIndex: 102 }}>
         <Img src={staticFile(`grain${f % 8}.png`)} style={{ width: 1080, height: 1920 }} />
       </AbsoluteFill>
     </AbsoluteFill>
