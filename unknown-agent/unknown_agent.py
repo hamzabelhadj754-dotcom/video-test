@@ -36,7 +36,12 @@ restart_requested = False
 
 COMMANDS = [
     ("new", "fresh session (Unknown saves what matters first)"),
-    ("model", "switch AI provider / model"),
+    ("use", "quick switch: /use claude · gpt · free · groq…"),
+    ("model", "pick provider & model with buttons"),
+    ("providers", "all providers & how to add them"),
+    ("keys", "your API keys (masked)"),
+    ("addkey", "/addkey provider KEY — add API key(s)"),
+    ("alias", "save the current model as a shortcut"),
     ("memory", "what Unknown remembers about you"),
     ("skills", "skills Unknown taught itself"),
     ("reminders", "scheduled reminders & tasks"),
@@ -60,7 +65,13 @@ Just talk to me, in any language 💬 I can:
 
 Send me photos, files or voice notes too 🎤
 
-/model — pick the brain (Claude, GPT, Gemini, Grok, DeepSeek…)
+🧠 <b>Brains</b> (switch any time, history stays):
+/use — quick switch: <code>/use claude</code> · <code>/use gpt</code> · <code>/use free</code> · <code>/use groq</code>
+/model — pick a provider, then a model, with buttons
+/providers — all 25+ providers · /keys — your keys
+/addkey <code>provider KEY</code> — add keys (several = auto-rotation)
+/alias <code>name</code> — save the current model as a shortcut
+
 /new · /memory · /skills · /reminders · /files · /status"""
 
 
@@ -282,26 +293,102 @@ def _provider_keyboard(chat_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([buttons[i:i + 2] for i in range(0, len(buttons), 2)])
 
 
+def _current_line(chat_id: int) -> str:
+    try:
+        name, model = brain.current(chat_id)
+        return f"🧠 <b>{brain.configs[name].label}</b> · <code>{model}</code>"
+    except providers.ProviderError as e:
+        return f"⚠️ {e}"
+
+
+async def _switch(chat_id: int, name: str, model: str | None) -> str:
+    model = brain.set_model(chat_id, name, model)
+    return f"🧠 switched to <b>{brain.configs[name].label}</b> · <code>{model}</code> ✅"
+
+
+async def _model_menu(name: str, chat_id: int, chat_data: dict) -> tuple[str, InlineKeyboardMarkup]:
+    """Suggested models (that still exist) first, then the provider's live list."""
+    cfg = brain.configs[name]
+    try:
+        live = await brain.client(name).list_models()
+    except Exception as e:
+        log.warning("listing models for %s failed: %s", name, e)
+        live = []
+    suggested = providers.SUGGESTED.get(name, [])
+    if live:
+        top = [m for m in [cfg.model] + suggested if m and (m in live or m in ("openrouter/free", "openrouter/auto"))]
+    else:
+        top = [m for m in [cfg.model] + suggested if m]
+    top = list(dict.fromkeys(top))
+    rest = [m for m in sorted(live, reverse=True) if m not in top]
+    models = top + rest
+    try:
+        current_model = brain.current(chat_id)[1] if brain.current(chat_id)[0] == name else None
+    except providers.ProviderError:
+        current_model = None
+    chat_data["models"] = (name, models[:60])
+    rows = []
+    for i, m in enumerate(models[:60]):
+        mark = "✅ " if m == current_model else ("⭐ " if m in top else "")
+        rows.append([InlineKeyboardButton(f"{mark}{m}"[:64], callback_data=f"m:{i}")])
+    rows.append([InlineKeyboardButton("⬅️ providers", callback_data="b:")])
+    note = "" if live else "\n(couldn't load the live list — showing suggestions)"
+    more = f"\n(showing 60 of {len(models)} — or type <code>/use {name} model-id</code>)" if len(models) > 60 else ""
+    return f"<b>{cfg.label}</b> — pick a model (⭐ = suggested):{note}{more}", InlineKeyboardMarkup(rows)
+
+
 async def cmd_model(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/model → provider buttons · /model <provider> → its models · /model <provider> <model> → switch."""
     if not await guard(update):
         return
     chat_id = update.effective_chat.id
+    msg = update.effective_message
     if not brain.configs:
-        await update.effective_message.reply_text("⚠️ No providers configured. Add an API key to .env and /restart.")
+        await msg.reply_text("⚠️ No providers yet. Add one: /addkey openrouter YOUR_KEY  (see /providers)")
         return
-    if context.args:  # /model openai gpt-x
+    if len(context.args) >= 2:
+        await cmd_use(update, context)
+        return
+    if len(context.args) == 1:
         name = context.args[0].lower()
         if name not in brain.configs:
-            await update.effective_message.reply_text(
-                f"Unknown provider. Configured: {', '.join(brain.configs)}")
+            await msg.reply_text(f"No provider '{name}' configured. Configured: {', '.join(brain.configs)}")
             return
-        model = brain.set_model(chat_id, name, context.args[1] if len(context.args) > 1 else None)
-        await update.effective_message.reply_text(f"🧠 now thinking with {brain.configs[name].label} · {model}")
+        loading = await msg.reply_text("🔎 loading models…")
+        text, kb = await _model_menu(name, chat_id, context.chat_data)
+        await loading.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
         return
-    name, model = brain.current(chat_id)
-    await update.effective_message.reply_text(
-        f"🧠 current brain: <b>{brain.configs[name].label}</b> · <code>{model}</code>\n\nPick a provider:",
-        parse_mode=ParseMode.HTML, reply_markup=_provider_keyboard(chat_id))
+    await msg.reply_text(f"{_current_line(chat_id)}\n\nPick a provider:", parse_mode=ParseMode.HTML,
+                         reply_markup=_provider_keyboard(chat_id))
+
+
+async def cmd_use(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/use claude · /use gpt · /use free · /use groq llama-3.3-70b-versatile · /use <model-id>"""
+    if not await guard(update):
+        return
+    chat_id = update.effective_chat.id
+    msg = update.effective_message
+    if not context.args:
+        aliases = brain.available_aliases()
+        if not aliases:
+            await msg.reply_text("⚠️ No providers yet. Add one: /addkey openrouter YOUR_KEY  (see /providers)")
+            return
+        try:
+            cur = brain.current(chat_id)
+        except providers.ProviderError:
+            cur = None
+        buttons = [InlineKeyboardButton(("✅ " if (n, m) == cur else "") + f"{alias} · {m.split('/')[-1]}"[:60],
+                                        callback_data=f"u:{alias}"[:64])
+                   for alias, (n, m) in aliases.items()]
+        await msg.reply_text(f"{_current_line(chat_id)}\n\n⚡ Quick switch:", parse_mode=ParseMode.HTML,
+                             reply_markup=InlineKeyboardMarkup([buttons[i:i + 2] for i in range(0, len(buttons), 2)]))
+        return
+    try:
+        name, model = brain.resolve(chat_id, context.args)
+    except (ValueError, providers.ProviderError) as e:
+        await msg.reply_text(f"⚠️ {e}")
+        return
+    await msg.reply_text(await _switch(chat_id, name, model), parse_mode=ParseMode.HTML)
 
 
 async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -312,37 +399,180 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await query.answer()
     chat_id = query.message.chat_id
     kind, _, value = query.data.partition(":")
-    if kind == "p":  # provider picked → show its models
-        name = value
-        cfg = brain.configs.get(name)
-        if cfg is None:
-            return
-        await query.edit_message_text(f"🔎 loading {cfg.label} models…")
-        try:
-            models = await brain.client(name).list_models()
-        except Exception as e:
-            log.warning("listing models for %s failed: %s", name, e)
-            models = []
-        if cfg.model and cfg.model in models:
-            models.remove(cfg.model)
-        models = ([cfg.model] if cfg.model else []) + sorted(models, reverse=True)
-        context.chat_data["models"] = (name, models[:40])
-        rows = [[InlineKeyboardButton(("⭐ " if i == 0 and cfg.model else "") + m[:60], callback_data=f"m:{i}")]
-                for i, m in enumerate(models[:40])]
-        rows.append([InlineKeyboardButton("⬅️ back", callback_data="b:")])
-        more = f"\n(showing 40 of {len(models)} — or type /model {name} &lt;model-id&gt;)" if len(models) > 40 else ""
-        await query.edit_message_text(f"<b>{cfg.label}</b> — pick a model:{more}", parse_mode=ParseMode.HTML,
-                                      reply_markup=InlineKeyboardMarkup(rows))
+    if kind == "p" and value in brain.configs:  # provider picked → its models
+        await query.edit_message_text(f"🔎 loading {brain.configs[value].label} models…")
+        text, kb = await _model_menu(value, chat_id, context.chat_data)
+        await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
     elif kind == "m":
         name, models = context.chat_data.get("models", (None, []))
-        if name is None or not value.isdigit() or int(value) >= len(models):
+        if name not in brain.configs or not value.isdigit() or int(value) >= len(models):
             await query.edit_message_text("⌛ that menu expired — send /model again")
             return
-        model = brain.set_model(chat_id, name, models[int(value)])
-        await query.edit_message_text(f"🧠 now thinking with <b>{brain.configs[name].label}</b> · <code>{model}</code>",
-                                      parse_mode=ParseMode.HTML)
+        await query.edit_message_text(await _switch(chat_id, name, models[int(value)]), parse_mode=ParseMode.HTML)
+    elif kind == "u":
+        target = brain.available_aliases().get(value)
+        if not target:
+            await query.edit_message_text("⌛ that shortcut is gone — send /use again")
+            return
+        await query.edit_message_text(await _switch(chat_id, *target), parse_mode=ParseMode.HTML)
     elif kind == "b":
-        await query.edit_message_text("Pick a provider:", reply_markup=_provider_keyboard(chat_id))
+        await query.edit_message_text(f"{_current_line(chat_id)}\n\nPick a provider:", parse_mode=ParseMode.HTML,
+                                      reply_markup=_provider_keyboard(chat_id))
+
+
+async def cmd_alias(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/alias → list · /alias work → save current model as 'work' · /alias fast groq model-id · /alias del work"""
+    if not await guard(update):
+        return
+    chat_id = update.effective_chat.id
+    args = context.args
+    if not args:
+        mine = brain.user_aliases()
+        lines = [f"• <code>/use {a}</code> → {n} · <code>{m}</code>" for a, (n, m) in mine.items()]
+        builtin = ", ".join(sorted(a for a in brain.available_aliases() if a not in mine))
+        text = ("⭐ <b>your shortcuts</b>\n" + ("\n".join(lines) or "none yet — /alias work saves the current model") +
+                f"\n\n⚡ <b>built-in</b>: {builtin or 'add a provider first'}")
+        await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML)
+        return
+    if args[0] == "del" and len(args) > 1:
+        ok = brain.delete_alias(args[1])
+        await update.effective_message.reply_text("🗑️ removed" if ok else "no such shortcut")
+        return
+    alias = args[0].lower()
+    try:
+        name, model = brain.resolve(chat_id, args[1:]) if len(args) > 1 else brain.current(chat_id)
+    except (ValueError, providers.ProviderError) as e:
+        await update.effective_message.reply_text(f"⚠️ {e}")
+        return
+    brain.save_alias(alias, name, model)
+    await update.effective_message.reply_text(f"⭐ saved: <code>/use {alias}</code> → {brain.configs[name].label} · "
+                                              f"<code>{model}</code>", parse_mode=ParseMode.HTML)
+
+
+# ── keys & providers from Telegram ───────────────────────────────────────────
+
+async def _delete_secret_message(update: Update) -> None:
+    try:
+        await update.effective_message.delete()
+    except TelegramError:
+        await update.effective_chat.send_message("⚠️ I couldn't delete your message with the key — delete it yourself.")
+
+
+async def cmd_providers(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await guard(update):
+        return
+    lines = []
+    for name, p in providers.PRESETS.items():
+        if name in brain.configs:
+            n = len(brain.configs[name].api_keys)
+            lines.append(f"✅ <b>{p['label']}</b> <code>{name}</code>" + (f" · {n} key{'s' * (n > 1)}" if n else ""))
+        elif p.get("keyless"):
+            lines.append(f"⚙️ {p['label']} <code>{name}</code> · set {p.get('enable_env')} in .env")
+        else:
+            extra = f" + set {p['needs_env']} in .env" if p.get("needs_env") else ""
+            lines.append(f"➕ {p['label']} <code>{name}</code> · {providers.SIGNUP.get(name, '')}{extra}")
+    for c in providers.custom_providers():
+        lines.append(f"🔧 <b>{c['name']}</b> · {c['base_url']} · <code>{c['model']}</code>")
+    text = ("🔌 <b>Providers</b>\n" + "\n".join(lines) +
+            "\n\nAdd a key: <code>/addkey nvidia nvapi-…</code> (several keys: separate with spaces)\n"
+            "Your own endpoint: <code>/addprovider name https://host/v1 model-id [key]</code>")
+    await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+
+
+async def cmd_keys(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await guard(update):
+        return
+    saved = providers.stored_keys()
+    lines = []
+    for name, cfg in brain.configs.items():
+        if not cfg.api_keys:
+            continue
+        parts = [f"{i + 1}. {providers.mask(k)}{' (telegram)' if k in saved.get(name, []) else ' (.env)'}"
+                 for i, k in enumerate(cfg.api_keys)]
+        lines.append(f"🔑 <b>{name}</b>: " + ", ".join(parts))
+    text = "\n".join(lines) or "No keys yet."
+    text += "\n\n<code>/addkey provider KEY [KEY2 …]</code> · <code>/delkey provider [number|all]</code>"
+    await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML)
+
+
+async def cmd_addkey(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await guard(update):
+        return
+    args = context.args
+    if len(args) < 2:
+        await update.effective_message.reply_text("Usage: /addkey <provider> <key> [more keys…]\nProviders: /providers")
+        return
+    await _delete_secret_message(update)
+    name = args[0].lower()
+    known = set(providers.PRESETS) | {c["name"] for c in providers.custom_providers()}
+    if name not in known:
+        await update.effective_chat.send_message(f"⚠️ unknown provider '{name}' — see /providers")
+        return
+    added = providers.add_keys(name, args[1:])
+    brain.reload()
+    chat = update.effective_chat
+    if name not in brain.configs:
+        await chat.send_message(f"🔑 saved, but {name} also needs settings in .env (see /providers).")
+        return
+    status = await chat.send_message(f"🔑 saved {added} key(s) for {brain.configs[name].label} — testing…")
+    try:
+        models = await brain.client(name).list_models()
+        check = f"✅ works — {len(models)} models available"
+    except Exception as e:
+        check = f"⚠️ couldn't verify ({type(e).__name__}) — it may still work for chatting"
+    alias = next((a for a, (n, _) in brain.available_aliases().items() if n == name), name)
+    await status.edit_text(f"🔑 {brain.configs[name].label}: {added} key(s) added · {check}\n"
+                           f"Switch with /use {alias} or pick a model with /model {name}")
+
+
+async def cmd_delkey(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await guard(update):
+        return
+    args = context.args
+    if not args:
+        await update.effective_message.reply_text("Usage: /delkey <provider> [number|all]  (numbers from /keys)")
+        return
+    name = args[0].lower()
+    which = args[1] if len(args) > 1 else "all"
+    saved = providers.stored_keys().get(name, [])
+    if which.isdigit() and name in brain.configs:  # number from /keys → position among telegram-saved keys
+        key = brain.configs[name].api_keys[int(which) - 1] if int(which) <= len(brain.configs[name].api_keys) else ""
+        which = str(saved.index(key) + 1) if key in saved else "x"
+    removed = providers.remove_keys(name, which)
+    brain.reload()
+    note = "" if removed else " (keys from .env can only be removed by editing .env)"
+    await update.effective_message.reply_text(f"🗑️ removed {removed} key(s) from {name}{note}")
+
+
+async def cmd_addprovider(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await guard(update):
+        return
+    args = context.args
+    if len(args) < 3 or not args[1].startswith("http"):
+        await update.effective_message.reply_text(
+            "Usage: /addprovider <name> <base_url> <model> [key]\n"
+            "e.g. /addprovider lmstudio http://192.168.1.20:1234/v1 qwen2.5-coder-14b")
+        return
+    name = re.sub(r"[^a-z0-9-]", "-", args[0].lower())
+    if name in providers.PRESETS:
+        await update.effective_message.reply_text("That name is taken by a built-in provider — pick another.")
+        return
+    if len(args) > 3:
+        await _delete_secret_message(update)
+    providers.add_custom_provider(name, args[1], args[2], args[3] if len(args) > 3 else "")
+    brain.reload()
+    await update.effective_chat.send_message(f"🔧 added {name} → {args[1]} · {args[2]}\nSwitch with /use {name}")
+
+
+async def cmd_delprovider(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await guard(update):
+        return
+    if not context.args:
+        await update.effective_message.reply_text("Usage: /delprovider <name>  (custom providers only)")
+        return
+    ok = providers.remove_custom_provider(context.args[0].lower())
+    brain.reload()
+    await update.effective_message.reply_text("🗑️ removed" if ok else "no custom provider with that name")
 
 
 async def cmd_memory(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -449,13 +679,21 @@ def main() -> None:
         log.warning("ALLOWED_USER_IDS is empty: I'll only reply with people's ids until you set it.")
     brain = Brain()
     if not brain.configs:
-        log.warning("No AI provider keys found in .env — the bot will start but can't think yet.")
+        log.warning("No AI provider keys yet — add one in .env or from Telegram: /addkey <provider> <key>")
 
     app = (Application.builder().token(config.TELEGRAM_TOKEN).concurrent_updates(True)
            .post_init(post_init).build())
     app.add_handler(CommandHandler(["start", "help"], cmd_start))
     app.add_handler(CommandHandler("new", cmd_new))
-    app.add_handler(CommandHandler("model", cmd_model))
+    app.add_handler(CommandHandler(["model", "models"], cmd_model))
+    app.add_handler(CommandHandler(["use", "switch"], cmd_use))
+    app.add_handler(CommandHandler("alias", cmd_alias))
+    app.add_handler(CommandHandler("providers", cmd_providers))
+    app.add_handler(CommandHandler("keys", cmd_keys))
+    app.add_handler(CommandHandler("addkey", cmd_addkey))
+    app.add_handler(CommandHandler("delkey", cmd_delkey))
+    app.add_handler(CommandHandler("addprovider", cmd_addprovider))
+    app.add_handler(CommandHandler("delprovider", cmd_delprovider))
     app.add_handler(CommandHandler("memory", cmd_memory))
     app.add_handler(CommandHandler("skills", cmd_skills))
     app.add_handler(CommandHandler("reminders", cmd_reminders))

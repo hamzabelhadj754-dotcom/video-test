@@ -75,7 +75,7 @@ bash install.sh
 
 The first install compiles some Rust packages for the Anthropic SDK. That takes 10–20 minutes once, so leave the screen on. It also installs `yt-dlp` and `ffmpeg`.
 
-**5. Add your keys:** run `nano .env`, then set `TELEGRAM_BOT_TOKEN` and your AI key(s).
+**5. Add your keys:** run `nano .env`, then set `TELEGRAM_BOT_TOKEN` and at least one AI key. You can add more keys later from Telegram with `/addkey`.
 
 **6. Start it:** run `./run.sh`, then message your bot. The first time, it shows your Telegram id. Put that id in `ALLOWED_USER_IDS` in `.env`, press Ctrl+C, and run `./run.sh` again. **Only the ids in that list can control it.** This matters because it can run commands on your phone.
 
@@ -99,9 +99,39 @@ Write the way you normally write, in any language. Some examples:
 - *"every day at 8:00 send me a short summary of AI news"*
 - 🎤 a voice note, a photo, a PDF… it handles them
 
+### 🧠 Switching brains (history stays when you switch)
+
 | Command | What it does |
 |---|---|
-| `/model` | Pick the AI provider and model (with buttons). Or type `/model openai <model-id>` |
+| `/use` | **Quick-switch buttons** for every provider and shortcut you have |
+| `/use claude` · `/use sonnet` · `/use haiku` · `/use fable` | Claude models |
+| `/use gpt` · `/use gemini` · `/use grok` · `/use deepseek` · `/use reasoner` · `/use kimi` · `/use qwen` · `/use glm` | Other big models |
+| `/use free` · `/use nvidia` · `/use groq` · `/use cerebras` · `/use hf` · `/use local` | Free and fast options |
+| `/use groq llama-3.3-70b-versatile` | A specific model from a specific provider |
+| `/use some-model-id` | Another model from the provider you're already using |
+| `/model` | Buttons: pick a provider, then a model from its **live model list** (⭐ = suggested) |
+| `/model nvidia` | Go straight to one provider's model list |
+| `/alias work` | Save the current provider and model as `/use work`. You can also create one directly: `/alias fast groq openai/gpt-oss-20b` · `/alias del work` |
+
+### 🔑 Keys & providers, from inside Telegram
+
+| Command | What it does |
+|---|---|
+| `/providers` | All 25+ providers: ✅ configured, ➕ where to get a key |
+| `/addkey nvidia nvapi-AAA nvapi-BBB` | Adds one or more keys, tests them, and **deletes your message** so the key doesn't stay in the chat |
+| `/keys` | Shows your keys (masked, e.g. `…a1b2`) |
+| `/delkey groq 2` · `/delkey groq all` | Removes keys you added from Telegram |
+| `/addprovider lmstudio http://192.168.1.20:1234/v1 qwen-coder [key]` | Adds any OpenAI-compatible server |
+| `/delprovider lmstudio` | Removes a custom provider |
+
+**Multiple keys:** give one provider several keys, either in `.env` separated by commas (`GROQ_API_KEY=gsk_a,gsk_b`) or with `/addkey`. When a key hits its limit or stops working, Unknown moves to the next one automatically. Combined with `UNKNOWN_FALLBACKS`, which switches to another *provider*, it rarely gets stuck.
+
+Keys you add from Telegram are saved in `~/.unknown/keys.json`. Only your Termux user can read that file.
+
+### Everything else
+
+| Command | What it does |
+|---|---|
 | `/new` | Fresh session. It reflects and saves memories, style, lessons, and skills first |
 | `/memory` | Shows what it knows about you and how you talk |
 | `/skills` | Lists the skills it has written for itself |

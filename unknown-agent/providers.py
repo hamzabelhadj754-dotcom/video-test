@@ -91,25 +91,143 @@ PRESETS: dict[str, dict] = {
 }
 
 
+# Suggested models per provider, shown first in /model (only if the provider's live list still has them).
+SUGGESTED: dict[str, list[str]] = {
+    "anthropic": ["claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5"],
+    "openai": ["gpt-6.2-astra", "gpt-6.2-sol"],
+    "gemini": ["gemini-3.8-flash", "gemini-3.7-flash"],
+    "openrouter": ["openrouter/auto", "openrouter/free"],
+    "openrouter-free": ["openrouter/free"],
+    "xai": ["grok-latest", "grok-4.7", "grok-4.6"],
+    "deepseek": ["deepseek-chat", "deepseek-reasoner"],
+    "groq": ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile"],
+    "mistral": ["mistral-large-latest", "mistral-medium-latest", "codestral-latest", "mistral-small-latest"],
+    "moonshot": ["kimi-latest"],
+    "qwen": ["qwen-max", "qwen-plus", "qwen-turbo"],
+    "nvidia": ["meta/llama-3.3-70b-instruct", "moonshotai/kimi-k2.6", "google/gemma-4-31b-it"],
+    "cerebras": ["gpt-oss-120b", "llama-3.3-70b"],
+    "huggingface": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+    "zai": ["glm-4.5-flash"],
+    "cohere": ["command-a-03-2025"],
+}
+
+SIGNUP = {
+    "anthropic": "platform.claude.com", "openai": "platform.openai.com", "gemini": "aistudio.google.com/apikey",
+    "openrouter": "openrouter.ai/keys", "openrouter-free": "openrouter.ai/keys", "xai": "console.x.ai",
+    "deepseek": "platform.deepseek.com", "groq": "console.groq.com", "mistral": "console.mistral.ai",
+    "together": "api.together.ai", "moonshot": "platform.moonshot.ai", "qwen": "dashscope-intl.aliyuncs.com",
+    "nvidia": "build.nvidia.com", "cerebras": "cloud.cerebras.ai", "sambanova": "cloud.sambanova.ai",
+    "huggingface": "huggingface.co/settings/tokens", "zai": "z.ai", "cohere": "dashboard.cohere.com",
+    "cloudflare": "dash.cloudflare.com", "fireworks": "fireworks.ai", "deepinfra": "deepinfra.com",
+    "novita": "novita.ai", "nebius": "studio.nebius.com", "hyperbolic": "hyperbolic.xyz",
+}
+
+
 @dataclass
 class ProviderConfig:
     name: str
     label: str
     kind: str              # "anthropic" | "openai"
     model: str
-    api_key: str = ""
+    api_keys: list[str] = field(default_factory=list)   # several keys → rotated on rate limits / bad keys
     base_url: str = ""
     headers: dict = field(default_factory=dict)
     model_filter: str = ""    # "free" → only show free models in /model
+
+    @property
+    def api_key(self) -> str:
+        return self.api_keys[0] if self.api_keys else ""
+
+
+# ── keys & custom providers added from Telegram (stored in ~/.unknown, never in the repo) ──
+
+KEYS_FILE = config.DATA_DIR / "keys.json"
+CUSTOM_FILE = config.DATA_DIR / "custom_providers.json"
+
+
+def _read_json(path: Path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return default
+
+
+def _write_private(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def split_keys(value: str) -> list[str]:
+    return [k for k in re.split(r"[,\s]+", value or "") if k]
+
+
+def stored_keys() -> dict[str, list[str]]:
+    return _read_json(KEYS_FILE, {})
+
+
+def add_keys(name: str, keys: list[str]) -> int:
+    data = stored_keys()
+    current = data.setdefault(name, [])
+    added = [k for k in keys if k not in current]
+    current.extend(added)
+    _write_private(KEYS_FILE, data)
+    return len(added)
+
+
+def remove_keys(name: str, which: str = "all") -> int:
+    data = stored_keys()
+    keys = data.get(name, [])
+    if which == "all":
+        removed = len(keys)
+        data.pop(name, None)
+    elif which.isdigit() and 1 <= int(which) <= len(keys):
+        keys.pop(int(which) - 1)
+        removed = 1
+    else:
+        return 0
+    _write_private(KEYS_FILE, data)
+    return removed
+
+
+def custom_providers() -> list[dict]:
+    return _read_json(CUSTOM_FILE, [])
+
+
+def add_custom_provider(name: str, base_url: str, model: str, key: str = "") -> None:
+    items = [i for i in custom_providers() if i["name"] != name]
+    items.append({"name": name, "label": f"🔧 {name}", "base_url": base_url.rstrip("/"), "model": model})
+    _write_private(CUSTOM_FILE, items)
+    if key:
+        add_keys(name, [key])
+
+
+def remove_custom_provider(name: str) -> bool:
+    items = custom_providers()
+    keep = [i for i in items if i["name"] != name]
+    _write_private(CUSTOM_FILE, keep)
+    remove_keys(name)
+    return len(keep) != len(items)
+
+
+def mask(key: str) -> str:
+    return f"…{key[-4:]}" if len(key) > 8 else "…"
 
 
 def load_providers() -> dict[str, ProviderConfig]:
     """Every provider that has a key (or is explicitly enabled). Extra ones can come from providers.json."""
     found: dict[str, ProviderConfig] = {}
+    saved = stored_keys()
     for name, p in PRESETS.items():
-        key = os.environ.get(p["key_env"], "").strip() if p.get("key_env") else ""
+        keys = split_keys(os.environ.get(p["key_env"], "")) if p.get("key_env") else []
+        keys += [k for k in saved.get(name, []) if k not in keys]
+        if name == "openrouter-free":  # shares OpenRouter's keys
+            keys += [k for k in saved.get("openrouter", []) if k not in keys]
         enable = os.environ.get(p.get("enable_env", ""), "").strip() if p.get("enable_env") else ""
-        if not key and not (p.get("keyless") and enable):
+        if not keys and not (p.get("keyless") and enable):
             continue
         if p.get("needs_env") and not os.environ.get(p["needs_env"], "").strip():
             continue
@@ -118,22 +236,23 @@ def load_providers() -> dict[str, ProviderConfig]:
             or p["model"]
         base = os.environ.get(p["base_url_env"], "") if p.get("base_url_env") else os.environ.get(f"{up}_BASE_URL", "")
         base = (base or p.get("base_url", "")).format_map(os.environ).rstrip("/")
-        found[name] = ProviderConfig(name, p["label"], p.get("kind", "openai"), model.strip(), key, base,
+        found[name] = ProviderConfig(name, p["label"], p.get("kind", "openai"), model.strip(), keys, base,
                                      model_filter=p.get("model_filter", ""))
     for name in ("openrouter", "openrouter-free"):
         if name in found:
             found[name].headers.update({"X-Title": "Unknown agent"})
 
     extra = config.BASE_DIR / "providers.json"
-    if extra.exists():
+    items = _read_json(extra, []) if extra.exists() else []
+    for item in items + custom_providers():
         try:
-            for item in json.loads(extra.read_text(encoding="utf-8")):
-                key = item.get("api_key") or os.environ.get(item.get("api_key_env", ""), "")
-                found[item["name"]] = ProviderConfig(item["name"], item.get("label", item["name"]),
-                                                     item.get("kind", "openai"), item["model"], key,
-                                                     item.get("base_url", "").rstrip("/"), item.get("headers", {}))
-        except Exception as e:
-            log.error("providers.json ignored: %s", e)
+            keys = split_keys(item.get("api_key", "")) + split_keys(os.environ.get(item.get("api_key_env", ""), ""))
+            keys += [k for k in saved.get(item["name"], []) if k not in keys]
+            found[item["name"]] = ProviderConfig(item["name"], item.get("label", item["name"]),
+                                                 item.get("kind", "openai"), item["model"], keys,
+                                                 item.get("base_url", "").rstrip("/"), item.get("headers", {}))
+        except (KeyError, TypeError) as e:
+            log.error("custom provider ignored (%s): %s", e, item)
     return found
 
 
@@ -179,8 +298,36 @@ class AnthropicProvider:
         import anthropic  # imported lazily so other providers work even if it isn't installed
         self.anthropic = anthropic
         self.cfg = cfg
-        self.client = anthropic.AsyncAnthropic(api_key=cfg.api_key or None, max_retries=3,
-                                               **({"base_url": cfg.base_url} if cfg.base_url else {}))
+        self.keys = cfg.api_keys or [None]
+        self.idx = 0
+        self._clients: dict[int, object] = {}
+
+    @property
+    def client(self):
+        if self.idx not in self._clients:
+            self._clients[self.idx] = self.anthropic.AsyncAnthropic(
+                api_key=self.keys[self.idx], max_retries=3 if len(self.keys) == 1 else 1,
+                **({"base_url": self.cfg.base_url} if self.cfg.base_url else {}))
+        return self._clients[self.idx]
+
+    @client.setter
+    def client(self, value):  # used by tests to inject a client
+        self._clients[self.idx] = value
+
+    async def complete(self, model: str, system: str, messages: list[dict], tools: list[dict]) -> Reply:
+        """Rotate to the next API key when one is rate-limited or rejected."""
+        a = self.anthropic
+        for turn in range(len(self.keys)):
+            try:
+                return await self._complete(model, system, messages, tools)
+            except ProviderError as e:
+                cause = e.__cause__
+                rotatable = isinstance(cause, (a.RateLimitError, a.AuthenticationError, a.PermissionDeniedError))
+                if not rotatable or turn == len(self.keys) - 1:
+                    raise
+                log.warning("Claude key %s failed (%s) → next key", mask(self.keys[self.idx] or ""), type(cause).__name__)
+                self.idx = (self.idx + 1) % len(self.keys)
+        raise ProviderError("Claude: no working key")
 
     def _legacy(self, model: str) -> bool:
         return any(m in model for m in _LEGACY_MARKERS)
@@ -192,7 +339,7 @@ class AnthropicProvider:
         return [{"type": "web_search_20260209", "name": "web_search", "max_uses": 5},
                 {"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": 5}]
 
-    async def complete(self, model: str, system: str, messages: list[dict], tools: list[dict]) -> Reply:
+    async def _complete(self, model: str, system: str, messages: list[dict], tools: list[dict]) -> Reply:
         a = self.anthropic
         legacy = self._legacy(model)
         betas, params = [], {}
@@ -343,32 +490,53 @@ def to_openai_tools(tools: list[dict]) -> list[dict]:
 class OpenAICompatProvider:
     def __init__(self, cfg: ProviderConfig, transport: httpx.AsyncBaseTransport | None = None):
         self.cfg = cfg
+        self.keys = cfg.api_keys
+        self.idx = 0
         headers = {"Content-Type": "application/json", **cfg.headers}
-        if cfg.api_key:
-            headers["Authorization"] = f"Bearer {cfg.api_key}"
         self.http = httpx.AsyncClient(base_url=cfg.base_url, headers=headers, timeout=httpx.Timeout(600, connect=20),
                                       transport=transport)
         self._fallback_ready = bool(os.environ.get("UNKNOWN_FALLBACKS", "").strip())  # fail fast if we can fall back
 
+    def _auth(self) -> dict:
+        return {"Authorization": f"Bearer {self.keys[self.idx]}"} if self.keys else {}
+
+    def _rotate(self, status: int) -> bool:
+        if len(self.keys) < 2:
+            return False
+        log.warning("%s key %s got %s → next key", self.cfg.label, mask(self.keys[self.idx]), status)
+        self.idx = (self.idx + 1) % len(self.keys)
+        return True
+
     async def _post(self, path: str, payload: dict) -> dict:
-        for attempt in range(4):
+        rotations = failures = 0
+        while True:
             try:
-                r = await self.http.post(path, json=payload)
+                r = await self.http.post(path, json=payload, headers=self._auth())
             except httpx.HTTPError as e:
-                if attempt == 3:
+                failures += 1
+                if failures >= 4:
                     raise ProviderError(f"{self.cfg.label}: network error {type(e).__name__}: {e}") from e
-                await asyncio.sleep(2 ** attempt)
+                await asyncio.sleep(2 ** failures)
+                continue
+            # bad / exhausted key → try the next key first
+            if r.status_code in (401, 403, 429) and rotations < len(self.keys) - 1 and self._rotate(r.status_code):
+                rotations += 1
                 continue
             if r.status_code in (408, 429) or r.status_code >= 500:
-                if attempt == 3 or (attempt == 1 and self._fallback_ready):
+                failures += 1
+                if failures >= 4 or (failures >= 2 and self._fallback_ready):
                     raise ProviderError(f"{self.cfg.label} is busy or rate-limited ({r.status_code}): {r.text[:300]}",
                                         busy=True)
-                await asyncio.sleep(float(r.headers.get("retry-after", 2 ** (attempt + 1))))
+                try:
+                    wait = float(r.headers.get("retry-after", 2 ** failures))
+                except ValueError:
+                    wait = 2 ** failures
+                await asyncio.sleep(min(wait, 30))
                 continue
             if r.status_code >= 400:
-                raise ProviderError(f"{self.cfg.label} error {r.status_code}: {r.text[:500]}", rollback=True)
+                hint = " (all keys tried)" if len(self.keys) > 1 and r.status_code in (401, 403) else ""
+                raise ProviderError(f"{self.cfg.label} error {r.status_code}{hint}: {r.text[:500]}", rollback=True)
             return r.json()
-        raise ProviderError(f"{self.cfg.label}: request failed")
 
     async def complete(self, model: str, system: str, messages: list[dict], tools: list[dict]) -> Reply:
         payload = {"model": model, "messages": to_openai_messages(system, messages, config.CONTEXT_CHARS)}
@@ -414,7 +582,7 @@ class OpenAICompatProvider:
                      {"input_tokens": u.get("prompt_tokens"), "output_tokens": u.get("completion_tokens")})
 
     async def list_models(self) -> list[str]:
-        r = await self.http.get("/models")
+        r = await self.http.get("/models", headers=self._auth())
         r.raise_for_status()
         data = r.json()
         items = [m for m in (data.get("data", data) if isinstance(data, dict) else data) if isinstance(m, dict)]

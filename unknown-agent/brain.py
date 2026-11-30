@@ -29,6 +29,20 @@ log = logging.getLogger("unknown.brain")
 
 ProgressFn = Callable[[list[str], list[str]], Awaitable[None]]
 SETTINGS = config.DATA_DIR / "settings.json"
+ALIASES = config.DATA_DIR / "aliases.json"
+
+# /use shortcuts → (provider, model or None for the provider's default). Provider names work too.
+BUILTIN_ALIASES: dict[str, tuple[str, str | None]] = {
+    "claude": ("anthropic", "claude-opus-5-5"), "opus": ("anthropic", "claude-opus-5-5"),
+    "fable": ("anthropic", "claude-fable-5-2"), "sonnet": ("anthropic", "claude-sonnet-5-5"),
+    "haiku": ("anthropic", "claude-haiku-5-5"),
+    "gpt": ("openai", None), "gemini": ("gemini", None), "grok": ("xai", None),
+    "deepseek": ("deepseek", "deepseek-chat"), "reasoner": ("deepseek", "deepseek-reasoner"),
+    "groq": ("groq", None), "mistral": ("mistral", None), "codestral": ("mistral", "codestral-latest"),
+    "free": ("openrouter-free", "openrouter/free"), "openrouter": ("openrouter", None), "nvidia": ("nvidia", None),
+    "cerebras": ("cerebras", None), "kimi": ("moonshot", None), "qwen": ("qwen", None), "glm": ("zai", None),
+    "hf": ("huggingface", None), "local": ("ollama", None),
+}
 
 MEMORY_NUDGE = ("(🧠 quiet memory check — not from the user, don't mention it: if you've learned something "
                 "lasting about them, their projects, or how they talk and like replies, save it with `memory` "
@@ -99,6 +113,63 @@ class Brain:
             self.settings = {}
 
     # ── provider selection ──────────────────────────────────────────────────
+    def reload(self) -> None:
+        """Re-read keys/providers (after /addkey, /delkey, /addprovider)."""
+        self.configs = providers.load_providers()
+        self.default = providers.default_provider(self.configs)
+        self._clients.clear()
+
+    def user_aliases(self) -> dict[str, list]:
+        try:
+            return json.loads(ALIASES.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            return {}
+
+    def save_alias(self, alias: str, name: str, model: str) -> None:
+        data = self.user_aliases()
+        data[alias.lower()] = [name, model]
+        ALIASES.write_text(json.dumps(data, indent=1), encoding="utf-8")
+
+    def delete_alias(self, alias: str) -> bool:
+        data = self.user_aliases()
+        found = data.pop(alias.lower(), None) is not None
+        ALIASES.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        return found
+
+    def available_aliases(self) -> dict[str, tuple[str, str]]:
+        """Shortcuts whose provider is configured → (provider, model)."""
+        out = {}
+        for alias, (name, model) in list(BUILTIN_ALIASES.items()) + [(k, tuple(v)) for k, v in self.user_aliases().items()]:
+            if name in self.configs and (model or self.configs[name].model):
+                out[alias] = (name, model or self.configs[name].model)
+        targets = set(out.values())
+        for name, cfg in self.configs.items():  # every configured provider is a shortcut too
+            if cfg.model and (name, cfg.model) not in targets and name not in out:
+                out[name] = (name, cfg.model)
+        return out
+
+    def resolve(self, chat_id: int, args: list[str]) -> tuple[str, str]:
+        """'/use claude', '/use groq', '/use openai gpt-x', '/use some-model-id' → (provider, model)."""
+        if not args:
+            raise ValueError("say what to switch to, e.g. /use claude")
+        first = args[0].lower()
+        aliases = self.available_aliases()
+        all_aliases = {**BUILTIN_ALIASES, **{k: tuple(v) for k, v in self.user_aliases().items()}}
+        if len(args) >= 2:
+            name = first if first in self.configs else all_aliases.get(first, (None,))[0]
+            if name not in self.configs:
+                raise ValueError(f"no provider '{args[0]}' configured — see /providers")
+            return name, args[1]
+        if first in aliases:
+            return aliases[first]
+        if first in self.configs:
+            return first, self.configs[first].model
+        if first in all_aliases:
+            raise ValueError(f"'{first}' needs the {all_aliases[first][0]} provider — add a key with "
+                             f"/addkey {all_aliases[first][0]} YOUR_KEY")
+        name, _ = self.current(chat_id)  # otherwise: a model id for the current provider
+        return name, args[0]
+
     def client(self, name: str):
         if name not in self._clients:
             self._clients[name] = providers.make(self.configs[name])
